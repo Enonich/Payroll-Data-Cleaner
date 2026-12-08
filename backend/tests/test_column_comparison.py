@@ -354,3 +354,32 @@ def test_long_account_numbers_are_not_compared_as_floats():
     assert ComparisonService._plain_text(42.0) == "42"
     assert ComparisonService._plain_text("1.50") == "1.50"
     assert ComparisonService._plain_text("A-100.0") == "A-100.0"
+
+
+def test_audit_lists_every_missing_employee_and_rows_without_ids():
+    df1 = pd.DataFrame(
+        [{"id": f"E{n}", "name": f"Person {n}", "Basic": 1000.0} for n in range(1, 21)]
+        + [{"id": "OLD9", "name": "Ama Mensah", "Basic": 900.0}]
+        + [{"id": None, "name": None, "Basic": None, "No.": 99}, {"id": None, "name": "Kofi Boat", "Basic": 500.0}]
+    )
+    df2 = pd.DataFrame([{"id": "E1", "name": "Person 1", "Basic": 1000.0}, {"id": "NEW9", "name": "Ama Mensah", "Basic": 900.0}])
+    result = ComparisonService.compare_employee_data(
+        df1, df2, id_col1="id", id_col2="id", column_mappings=[],
+        name_col1="name", name_col2="name", normalize_ids=True, keep_digits=0, tolerance=0.05,
+        match_unmatched_by_name=False,
+    )
+    # Every one of them, not a sample of 12, with their basic salary.
+    assert len(result["only_in_file1_preview"]) == result["only_in_file1"] == 20
+    assert result["only_in_file1_preview"][0]["basic_salary"] == 1000.0
+
+    # Rows without an ID: spreadsheet row numbers, and blank rows told apart from real ones.
+    rows = {r["row_number"]: r for r in result["missing_id_sample_file1"]}
+    assert set(rows) == {23, 24}
+    assert rows[23]["blank_row"] is True and rows[23]["preview"] == ["No.: 99"]
+    assert rows[24]["blank_row"] is False and rows[24]["name"] == "Kofi Boat"
+    assert result["missing_id_and_basic_count_file1"] == 1
+
+    # The same name under two IDs is shown as a candidate, without being linked.
+    pairs = result["id_mismatch_candidates"]
+    assert [(p["file1_id"], p["file2_id"], p["confident"]) for p in pairs] == [("OLD9", "NEW9", True)]
+    assert result["matched"] == 1

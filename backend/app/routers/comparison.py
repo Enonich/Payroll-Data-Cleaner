@@ -494,6 +494,15 @@ async def compare_employee_data(request: EmployeeDataComparisonRequest):
             "missing_id_sample_file2": result['missing_id_sample_file2'],
             "missing_basic_salary_sample_file1": result['missing_basic_salary_sample_file1'],
             "missing_basic_salary_sample_file2": result['missing_basic_salary_sample_file2'],
+            "missing_id_and_basic_count": {
+                "file1": result['missing_id_and_basic_count_file1'],
+                "file2": result['missing_id_and_basic_count_file2'],
+            },
+            "basic_salary_columns": {
+                "file1": result.get('basic_salary_column_file1'),
+                "file2": result.get('basic_salary_column_file2'),
+            },
+            "id_mismatch_candidates": result['id_mismatch_candidates'],
             "analytics": result['analytics'],
             "matching_columns": matching_columns,
             "name_columns": {

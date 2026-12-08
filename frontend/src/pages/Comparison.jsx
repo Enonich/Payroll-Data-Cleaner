@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import Papa from 'papaparse';
-import { ArrowLeftRight, Check, ChevronDown, Download, EyeOff, RotateCcw, Search, Settings, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowLeftRight, Check, ChevronDown, Download, EyeOff, Key, RotateCcw, Search, Settings, SlidersHorizontal, Trash2, User, X } from 'lucide-react';
 import DataTable from '../components/DataTable';
 import FormField, { FieldTooltip } from '../components/FormField';
 import { findBestColumn } from '../utils/columnMatching';
@@ -255,25 +255,138 @@ function FieldImpactChart({ fieldSummary }) {
   );
 }
 
-function PresenceList({ title, rows, dotClass }) {
+// A sheet's totals line ("TOTAL", "644 Employees") read as if it were an employee.
+const TOTALS_ROW = /^(grand\s+)?totals?\b|^\d[\d,]*\s+(employees|staff|persons)$/i;
+function isTotalsRow(row) {
+  return TOTALS_ROW.test(String(row?.employee_id ?? '').trim()) || TOTALS_ROW.test(String(row?.employee_name ?? '').trim());
+}
+
+// A compact table inside a scroll box, with a sticky header.
+function RowsTable({ columns, rows, rowKey, maxHeight = 'max-h-80' }) {
   return (
-    <div className="min-w-0">
-      <h3 className="text-xs font-semibold text-slate-700 flex items-center gap-1.5 mb-2">
-        <span className={`inline-block h-2 w-2 rounded-full ${dotClass}`} />
-        {title}
-      </h3>
-      {!rows || rows.length === 0 ? (
-        <p className="text-xs text-slate-400">None</p>
-      ) : (
-        <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
+    <div className={`${maxHeight} overflow-y-auto rounded-lg border border-slate-200`}>
+      <table className="w-full text-xs">
+        <thead className="sticky top-0 bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+          <tr>
+            {columns.map(col => (
+              <th key={col.key} className={`px-3 py-2 font-medium ${col.align === 'right' ? 'text-right' : 'text-left'} ${col.className || ''}`}>{col.label}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
           {rows.map((row, index) => (
-            <div key={`${row.employee_id}-${index}`} className="px-3 py-1.5 flex items-baseline gap-3 text-xs">
-              <span className="font-mono text-slate-500 w-16 flex-shrink-0">{row.employee_id}</span>
-              <span className="text-slate-800 truncate">{row.employee_name || '—'}</span>
-            </div>
+            <tr key={rowKey ? rowKey(row, index) : index} className="hover:bg-slate-50/60">
+              {columns.map(col => (
+                <td key={col.key} className={`px-3 py-1.5 ${col.align === 'right' ? 'text-right' : ''} ${col.cellClassName || ''}`}>{col.render(row)}</td>
+              ))}
+            </tr>
           ))}
-        </div>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// Every employee found in only one file, searchable, with the ones that may be the same
+// person under another ID marked.
+function EmployeeListCard({ title, rows, dotClass, downloadId, onDownload, pairedIds }) {
+  const [query, setQuery] = useState('');
+  const list = rows || [];
+  const q = query.trim().toLowerCase();
+  const shown = q
+    ? list.filter(r => String(r.employee_id ?? '').toLowerCase().includes(q) || String(r.employee_name ?? '').toLowerCase().includes(q))
+    : list;
+  const hasBasic = list.some(r => r.basic_salary !== undefined);
+  const columns = [
+    { key: 'id', label: 'ID', className: 'w-28', render: r => <span className="font-mono text-slate-600">{r.employee_id ?? '—'}</span> },
+    {
+      key: 'name', label: 'Name', render: r => (
+        <span className="text-slate-800">
+          {r.employee_name || '—'}
+          {isTotalsRow(r) && (
+            <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500" title="The sheet's totals line, not a person">totals row</span>
+          )}
+          {pairedIds?.has(String(r.employee_id)) && (
+            <span className="ml-2 rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-medium text-violet-700">different ID?</span>
+          )}
+        </span>
+      ),
+    },
+    ...(hasBasic ? [{
+      key: 'basic', label: 'Basic salary', align: 'right', className: 'w-32',
+      render: r => <span className="font-mono tabular-nums text-slate-600">{r.basic_salary == null || r.basic_salary === '' ? '—' : formatCurrency(r.basic_salary)}</span>,
+    }] : []),
+  ];
+  return (
+    <div className="card p-4 space-y-3 min-w-0">
+      <div className="flex items-center gap-2">
+        <span className={`h-2 w-2 rounded-full ${dotClass}`} />
+        <h3 className="text-sm font-semibold text-slate-800 truncate">{title}</h3>
+        <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] tabular-nums text-slate-600">{formatNumber(list.length)}</span>
+        {downloadId && (
+          <button type="button" onClick={() => onDownload(downloadId)} className="ml-auto text-xs font-medium text-blue-600 hover:text-blue-800 inline-flex items-center gap-1">
+            <Download className="h-3 w-3" /> Download
+          </button>
+        )}
+      </div>
+      {list.length === 0 ? (
+        <p className="text-xs text-slate-400 py-6 text-center">Nobody — every employee here is also in the other file.</p>
+      ) : (
+        <>
+          {list.length > 8 && (
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search ID or name…" className="input text-xs py-1.5 pl-8 w-full" />
+            </div>
+          )}
+          <RowsTable columns={columns} rows={shown} rowKey={(r, i) => `${r.employee_id}-${i}`} />
+          {q && shown.length === 0 && <p className="text-xs text-slate-400">No match for “{query}”.</p>}
+        </>
       )}
+    </div>
+  );
+}
+
+// Employees in only one file whose names suggest they are one person with two IDs.
+function IdMismatchCard({ pairs, file1Name, file2Name, nameMatched, onMatchByName, busy }) {
+  if (!pairs?.length) return null;
+  const likely = pairs.filter(p => p.confident).length;
+  return (
+    <div className="card p-5 space-y-3 border-violet-200">
+      <div className="flex flex-wrap items-start gap-3">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900">Same person, different ID?</h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {formatNumber(pairs.length)} name{pairs.length === 1 ? '' : 's'} in one list closely match a name in the other
+            {likely > 0 && !nameMatched ? `; ${formatNumber(likely)} would be linked automatically by name matching` : ''}.
+            {!nameMatched && ' Comparing them by name runs a separate audit of just these employees; this audit stays as it is.'}
+          </p>
+        </div>
+        {!nameMatched && onMatchByName && (
+          <button type="button" onClick={onMatchByName} disabled={busy} className="btn btn-secondary text-xs ml-auto disabled:opacity-40">
+            {busy ? 'Matching by name…' : 'Compare these by name'}
+          </button>
+        )}
+      </div>
+      <RowsTable
+        maxHeight="max-h-72"
+        rows={pairs}
+        columns={[
+          { key: 'a', label: file1Name, render: p => <><span className="text-slate-800">{p.file1_name || '—'}</span> <span className="font-mono text-slate-400 ml-1">{p.file1_id ?? '—'}</span></> },
+          { key: 'arrow', label: '', className: 'w-6', render: () => <ArrowLeftRight className="h-3 w-3 text-slate-300" /> },
+          { key: 'b', label: file2Name, render: p => <><span className="text-slate-800">{p.file2_name || '—'}</span> <span className="font-mono text-slate-400 ml-1">{p.file2_id ?? '—'}</span></> },
+          {
+            key: 'how', label: 'Match', className: 'w-56', render: p => (
+              <span className="inline-flex items-center gap-1.5">
+                <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${p.confident ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
+                  {p.confident ? 'Likely same' : 'Possible'}
+                </span>
+                <span className="text-slate-500 truncate" title={p.not_linked_because || ''}>{p.reason}{p.score != null && p.score < 100 ? ` · ${Math.round(p.score)}%` : ''}</span>
+              </span>
+            ),
+          },
+        ]}
+      />
     </div>
   );
 }
@@ -804,6 +917,7 @@ function ColumnClassificationPanel({
 function MatchDetails({ matching, names }) {
   if (!matching && !names?.file1 && !names?.file2) return null;
   const hasNames = names?.file1 && names?.file2;
+  const chip = 'inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-500';
 
   return (
     <div className="space-y-2">
@@ -813,22 +927,30 @@ function MatchDetails({ matching, names }) {
           the selected {matching.requested_id_col1} and {matching.requested_id_col2}, because they gave a better overlap.
         </div>
       )}
-      <p className="text-xs text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
+      <div className="flex flex-wrap items-center gap-2">
         {matching && (
-          <span>
-            Matched on <span className="text-slate-700 font-medium">{matching.id_col1}</span> ↔{' '}
-            <span className="text-slate-700 font-medium">{matching.id_col2}</span>
-            {' · '}{formatNumber(matching.overlap || 0)} shared of {formatNumber(matching.valid_ids_file1 || 0)} / {formatNumber(matching.valid_ids_file2 || 0)} valid IDs
+          <span className={chip} title={`${formatNumber(matching.valid_ids_file1 || 0)} valid IDs in the first file, ${formatNumber(matching.valid_ids_file2 || 0)} in the second`}>
+            <Key className="h-3.5 w-3.5 text-slate-400" />
+            <span className="font-medium text-slate-800">{matching.id_col1}</span>
+            <ArrowLeftRight className="h-3 w-3 text-slate-300" />
+            <span className="font-medium text-slate-800">{matching.id_col2}</span>
+            <span className="mx-1 h-3 w-px bg-slate-200" />
+            <span className="tabular-nums"><span className="font-medium text-slate-700">{formatNumber(matching.overlap || 0)}</span> IDs in both files</span>
           </span>
         )}
-        {(names?.file1 || names?.file2) && (
-          <span title={hasNames ? 'Reordered names and added middle names are not treated as mismatches.' : undefined}>
-            {hasNames
-              ? <>Names compared using <span className="text-slate-700 font-medium">{names.file1}</span> ↔ <span className="text-slate-700 font-medium">{names.file2}</span></>
-              : 'No name columns selected, so name mismatches are not checked'}
+        {(names?.file1 || names?.file2) && (hasNames ? (
+          <span className={chip} title="Reordered names and added middle names are not treated as mismatches.">
+            <User className="h-3.5 w-3.5 text-slate-400" />
+            <span className="font-medium text-slate-800">{names.file1.trim()}</span>
+            <ArrowLeftRight className="h-3 w-3 text-slate-300" />
+            <span className="font-medium text-slate-800">{names.file2.trim()}</span>
           </span>
-        )}
-      </p>
+        ) : (
+          <span className={`${chip} border-amber-200 bg-amber-50 text-amber-800`}>
+            <User className="h-3.5 w-3.5" /> Names not checked — no name column selected
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
@@ -3398,7 +3520,7 @@ export default function Comparison() {
           },
           { value: 'summary', label: 'Summary' },
           mode === 'audit' && { value: 'coverage', label: 'Missing employees', count: (result.summary.only_in_file1 || 0) + (result.summary.only_in_file2 || 0) },
-          hasDataQuality && { value: 'quality', label: 'Data quality' },
+          hasDataQuality && { value: 'quality', label: 'Data quality', warn: true },
         ].filter(Boolean);
         const activeTab = tabs.some(t => t.value === resultsTab) ? resultsTab : tabs[0].value;
         const downloads = Object.entries(result.files_created || {});
@@ -3417,27 +3539,31 @@ export default function Comparison() {
           <MatchDetails matching={result.matching_columns} names={result.name_columns} />
 
           {/* Tabs: one view at a time instead of one long page */}
-          <div className="flex flex-wrap items-end gap-x-2 gap-y-2 border-b border-slate-200">
-            <div className="flex gap-1 -mb-px overflow-x-auto">
-              {tabs.map(tab => (
-                <button
-                  key={tab.value}
-                  type="button"
-                  onClick={() => setResultsTab(tab.value)}
-                  className={`px-3.5 py-2 text-sm font-medium border-b-2 whitespace-nowrap transition-colors ${activeTab === tab.value
-                    ? 'border-blue-600 text-slate-900'
-                    : 'border-transparent text-slate-500 hover:text-slate-800'}`}
-                >
-                  {tab.label}
-                  {tab.count != null && (
-                    <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${activeTab === tab.value ? 'bg-blue-50 text-blue-700' : 'bg-slate-100 text-slate-500'}`}>
-                      {formatNumber(tab.count)}
-                    </span>
-                  )}
-                </button>
-              ))}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="inline-flex max-w-full overflow-x-auto rounded-xl bg-slate-100 p-1 gap-1">
+              {tabs.map(tab => {
+                const active = activeTab === tab.value;
+                return (
+                  <button
+                    key={tab.value}
+                    type="button"
+                    onClick={() => setResultsTab(tab.value)}
+                    className={`px-4 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap inline-flex items-center gap-2 transition-all ${active
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800'}`}
+                  >
+                    {tab.warn && <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
+                    {tab.label}
+                    {tab.count != null && (
+                      <span className={`rounded-md px-1.5 py-0.5 text-[11px] tabular-nums ${active ? 'bg-blue-50 text-blue-700' : 'bg-slate-200/70 text-slate-500'}`}>
+                        {formatNumber(tab.count)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
-            <div className="ml-auto flex items-center gap-2 pb-1.5">
+            <div className="ml-auto flex items-center gap-2">
               {mode === 'audit' && reconciliationRun && (
                 <button
                   onClick={handleExportApprovedUpdates}
@@ -3496,131 +3622,166 @@ export default function Comparison() {
           )}
 
           {/* Who is in which file */}
-          {activeTab === 'coverage' && mode === 'audit' && (
-            <div className="card p-5 space-y-4">
-              <SectionHeading title="Employees in only one file" subtitle="Usually new hires and leavers, or the same person under a different ID.">
-                {unmatchedEmployeeIds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleRunNameBasedAudit}
-                    disabled={runningNameAudit || loading}
-                    className="btn btn-secondary text-xs disabled:opacity-40"
-                    title="Link employees whose IDs differ between the files by comparing their names"
-                  >
-                    {runningNameAudit ? 'Matching by name…' : `Match by name (${formatNumber(unmatchedEmployeeIds.length)})`}
-                  </button>
-                )}
-              </SectionHeading>
-              <StackedPresenceBar summary={result.summary} file1Name={selectedFileNames.fileA} file2Name={selectedFileNames.fileB} />
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <PresenceList title={`Only in ${selectedFileNames.fileA}`} rows={result.presence_preview?.only_in_file1} dotClass="bg-amber-500" />
-                <PresenceList title={`Only in ${selectedFileNames.fileB}`} rows={result.presence_preview?.only_in_file2} dotClass="bg-rose-500" />
-              </div>
-            </div>
-          )}
-
-          {/* Rows that need attention before the numbers can be trusted */}
-          {activeTab === 'quality' && (() => {
-            const fileNumbers = [1, 2];
-            const fileLabel = n => (n === 1 ? selectedFileNames.fileA : selectedFileNames.fileB);
-            const salaryBlocks = mode !== 'audit' ? [] : fileNumbers.filter(n => {
-              const fileId = n === 1 ? file1 : file2;
-              return (result.summary?.[`missing_basic_salary_count_file${n}`] || 0) > 0 || basicSalaryDropStatus[fileId];
-            });
-            const missingIdBlocks = fileNumbers.filter(n => result.summary?.[`missing_id_count_file${n}`] > 0);
-            const duplicateBlocks = fileNumbers.filter(n => result.duplicate_id_samples?.[`file${n}`]?.length > 0);
-            if (!salaryBlocks.length && !missingIdBlocks.length && !duplicateBlocks.length) return null;
-
-            const downloadLink = fileId => fileId && (
-              <button onClick={() => handleDownloadResult(fileId)} className="text-xs text-blue-600 hover:text-blue-800 font-medium inline-flex items-center gap-1 whitespace-nowrap">
-                <Download className="h-3 w-3" /> CSV
-              </button>
-            );
-
+          {activeTab === 'coverage' && mode === 'audit' && (() => {
+            const pairs = result.id_mismatch_candidates || [];
+            const paired1 = new Set(pairs.map(p => String(p.file1_id)));
+            const paired2 = new Set(pairs.map(p => String(p.file2_id)));
             return (
-              <div className="card p-5 space-y-5">
-                <SectionHeading title="Data Quality" subtitle="Rows that could not be compared cleanly. Fix them in the source files and re-run for a complete audit." />
-
-                {salaryBlocks.map(n => {
-                  const count = result.summary?.[`missing_basic_salary_count_file${n}`] || 0;
-                  const fileId = n === 1 ? file1 : file2;
-                  const dropStatus = basicSalaryDropStatus[fileId];
-                  const rows = result[`missing_basic_salary_sample_file${n}`] || [];
-                  return (
-                    <div key={`salary-${n}`} className="space-y-2">
-                      <div className="flex justify-between items-start gap-3">
-                        <div>
-                          <h3 className="text-xs font-semibold text-slate-800">
-                            {count ? `Blank or zero basic salary in ${fileLabel(n)} (${count} row${count === 1 ? '' : 's'})` : `Basic salary cleanup in ${fileLabel(n)}`}
-                          </h3>
-                          {!count && dropStatus && (
-                            <p className="text-xs text-emerald-700 mt-0.5">{dropStatus.removedCount} row{dropStatus.removedCount === 1 ? '' : 's'} dropped; none remain.</p>
-                          )}
-                          {dropStatus?.state === 'dropping' && <p className="text-xs text-amber-700 mt-0.5">Dropping flagged rows…</p>}
-                          {dropStatus?.state === 'failed' && <p className="text-xs text-rose-700 mt-0.5">Drop failed: {dropStatus.message}</p>}
-                        </div>
-                        <div className="flex items-center gap-3">
-                          {downloadLink(result.files_created?.[`missing_basic_salary_file${n}`])}
-                          {count > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => handleDropBlankBasicSalary(n)}
-                              disabled={droppingBasicSalaryFile === fileId || loading}
-                              className="text-xs text-rose-700 hover:text-rose-900 font-medium whitespace-nowrap disabled:opacity-50"
-                            >
-                              {droppingBasicSalaryFile === fileId ? 'Dropping…' : 'Drop flagged rows'}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      {rows.length > 0 && (
-                        <div className="max-h-48 overflow-y-auto text-xs divide-y divide-slate-100 rounded-lg border border-slate-200">
-                          {rows.map((row, index) => (
-                            <div key={`${row.employee_id}-${index}`} className="px-3 py-1.5 grid grid-cols-[5rem_1fr_auto] gap-3">
-                              <span className="font-mono text-slate-500">{row.employee_id || 'No ID'}</span>
-                              <span className="text-slate-800 truncate">{row.employee_name || '—'}</span>
-                              <span className="text-rose-600 font-mono">{row.basic_salary ?? 'Blank'}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-
-                {missingIdBlocks.length > 0 && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {missingIdBlocks.map(n => (
-                      <div key={`ids-${n}`} className="space-y-2">
-                        <div className="flex justify-between items-center gap-3">
-                          <h3 className="text-xs font-semibold text-slate-800">
-                            Missing or invalid IDs in {fileLabel(n)} ({result.summary[`missing_id_count_file${n}`]} rows)
-                          </h3>
-                          {downloadLink(result.files_created?.[`missing_ids_file${n}`])}
-                        </div>
-                        <div className="max-h-48 overflow-y-auto text-xs divide-y divide-slate-100 rounded-lg border border-slate-200">
-                          {result[`missing_id_sample_file${n}`]?.map((row, i) => (
-                            <div key={i} className="px-3 py-1.5 grid grid-cols-[4.5rem_1fr_auto] gap-3">
-                              <span className="text-slate-400">Row {row.row_number}</span>
-                              <span className="text-slate-800 truncate">{row.name || '—'}</span>
-                              <span className="text-slate-400 font-mono">{row.raw_id_value !== null && row.raw_id_value !== undefined ? String(row.raw_id_value) : 'No ID'}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {duplicateBlocks.map(n => (
-                  <div key={`dup-${n}`} className="text-xs">
-                    <span className="font-semibold text-slate-800">Duplicate IDs in {fileLabel(n)}: </span>
-                    <span className="font-mono text-slate-600">{result.duplicate_id_samples[`file${n}`].join(', ')}</span>
-                  </div>
-                ))}
+              <div className="space-y-4">
+                <div className="card p-5 space-y-3">
+                  <SectionHeading title="Employees in only one file" subtitle="Usually new hires and leavers, or the same person under a different ID." />
+                  <StackedPresenceBar summary={result.summary} file1Name={selectedFileNames.fileA} file2Name={selectedFileNames.fileB} />
+                </div>
+                <IdMismatchCard
+                  pairs={pairs}
+                  file1Name={selectedFileNames.fileA}
+                  file2Name={selectedFileNames.fileB}
+                  nameMatched={result.audit_match_mode === 'name_for_unmatched'}
+                  onMatchByName={unmatchedEmployeeIds.length > 0 ? handleRunNameBasedAudit : null}
+                  busy={runningNameAudit || loading}
+                />
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <EmployeeListCard
+                    title={`Only in ${selectedFileNames.fileA}`}
+                    rows={result.presence_preview?.only_in_file1}
+                    dotClass="bg-amber-500"
+                    downloadId={result.files_created?.only_in_file1}
+                    onDownload={handleDownloadResult}
+                    pairedIds={paired1}
+                  />
+                  <EmployeeListCard
+                    title={`Only in ${selectedFileNames.fileB}`}
+                    rows={result.presence_preview?.only_in_file2}
+                    dotClass="bg-rose-500"
+                    downloadId={result.files_created?.only_in_file2}
+                    onDownload={handleDownloadResult}
+                    pairedIds={paired2}
+                  />
+                </div>
               </div>
             );
           })()}
+
+          {/* Rows that need attention before the numbers can be trusted */}
+          {activeTab === 'quality' && (
+            <div className="space-y-4">
+              {[1, 2].map(n => {
+                const fileId = n === 1 ? file1 : file2;
+                const fileName = n === 1 ? selectedFileNames.fileA : selectedFileNames.fileB;
+                const basicCount = mode === 'audit' ? (result.summary?.[`missing_basic_salary_count_file${n}`] || 0) : 0;
+                const basicRows = result[`missing_basic_salary_sample_file${n}`] || [];
+                const basicColumn = String(result.basic_salary_columns?.[`file${n}`] || 'basic salary').trim();
+                const dropStatus = basicSalaryDropStatus[fileId];
+                const idCount = result.summary?.[`missing_id_count_file${n}`] || 0;
+                const idRows = result[`missing_id_sample_file${n}`] || [];
+                const blankRows = idRows.filter(r => r.blank_row).length;
+                const idAndBasic = result.missing_id_and_basic_count?.[`file${n}`] || 0;
+                const duplicates = result.duplicate_id_samples?.[`file${n}`] || [];
+                if (!basicCount && !dropStatus && !idCount && !duplicates.length) return null;
+                const dropping = droppingBasicSalaryFile === fileId;
+                const download = id => id && (
+                  <button type="button" onClick={() => handleDownloadResult(id)} className="text-xs font-medium text-blue-600 hover:text-blue-800 inline-flex items-center gap-1">
+                    <Download className="h-3 w-3" /> Download
+                  </button>
+                );
+                return (
+                  <div key={n} className="card divide-y divide-slate-100">
+                    <div className="px-5 py-3">
+                      <h3 className="text-sm font-semibold text-slate-900">{fileName}</h3>
+                      <p className="text-xs text-slate-500">Rows that could not be compared cleanly. Fix or drop them, then re-run.</p>
+                    </div>
+
+                    {(basicCount > 0 || dropStatus) && (
+                      <div className="p-5 space-y-3">
+                        <div className="flex flex-wrap items-start gap-3">
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-slate-800">
+                              {basicCount > 0
+                                ? <>{formatNumber(basicCount)} row{basicCount === 1 ? '' : 's'} with a blank or zero <span className="font-mono text-xs">{basicColumn}</span></>
+                                : 'Blank basic salary rows'}
+                            </p>
+                            {dropStatus?.state === 'completed' && (
+                              <p className="text-xs text-emerald-700 mt-0.5">Dropped {formatNumber(dropStatus.removedCount)} row{dropStatus.removedCount === 1 ? '' : 's'} from the file{basicCount ? '' : '; none remain'}.</p>
+                            )}
+                            {dropStatus?.state === 'dropping' && <p className="text-xs text-amber-700 mt-0.5">Dropping rows and re-running the audit…</p>}
+                            {dropStatus?.state === 'failed' && <p className="text-xs text-rose-700 mt-0.5">Could not drop the rows: {dropStatus.message}</p>}
+                            {basicCount > 0 && !dropStatus && <p className="text-xs text-slate-500 mt-0.5">Dropping removes them from the uploaded file and re-runs the audit.</p>}
+                          </div>
+                          <div className="ml-auto flex items-center gap-3">
+                            {download(result.files_created?.[`missing_basic_salary_file${n}`])}
+                            {basicCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDropBlankBasicSalary(n)}
+                                disabled={dropping || loading}
+                                className="btn text-xs text-white bg-rose-600 hover:bg-rose-700 inline-flex items-center gap-1.5 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                {dropping ? 'Dropping…' : `Drop ${formatNumber(basicCount)} row${basicCount === 1 ? '' : 's'}`}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {basicRows.length > 0 && (
+                          <RowsTable
+                            maxHeight="max-h-64"
+                            rows={basicRows}
+                            columns={[
+                              { key: 'row', label: 'Row', className: 'w-16', render: r => <span className="text-slate-400 tabular-nums">{r.row_number}</span> },
+                              { key: 'id', label: 'Employee ID', className: 'w-32', render: r => <span className="font-mono text-slate-600">{r.employee_id ?? '—'}</span> },
+                              { key: 'name', label: 'Name', render: r => <span className="text-slate-800">{r.employee_name || '—'}</span> },
+                              { key: 'basic', label: basicColumn, align: 'right', className: 'w-32', render: r => <span className="font-mono text-rose-600">{r.basic_salary ?? 'blank'}</span> },
+                            ]}
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    {idCount > 0 && (
+                      <div className="p-5 space-y-3">
+                        <div className="flex flex-wrap items-start gap-3">
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-slate-800">{formatNumber(idCount)} row{idCount === 1 ? '' : 's'} without an employee ID</p>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              These can't be matched to the other file.
+                              {blankRows > 0 && ` ${blankRows === idRows.length && idRows.length === idCount ? 'All' : formatNumber(blankRows)} ${blankRows === 1 ? 'is a blank row' : 'are blank rows'} (no name and nothing filled in).`}
+                              {idAndBasic > 0 && basicCount > 0 && ` ${idAndBasic === idCount ? 'All of them' : formatNumber(idAndBasic)} also ${idAndBasic === 1 ? 'has' : 'have'} a blank basic salary, so dropping those rows removes ${idAndBasic === idCount ? 'them' : 'those'} too.`}
+                              {idAndBasic === idCount && basicCount > 0 && ' They are the rows listed above.'}
+                            </p>
+                          </div>
+                          <div className="ml-auto">{download(result.files_created?.[`missing_ids_file${n}`])}</div>
+                        </div>
+                        {idRows.length > 0 && !(basicCount > 0 && idAndBasic === idCount) && (
+                          <RowsTable
+                            maxHeight="max-h-64"
+                            rows={idRows}
+                            columns={[
+                              { key: 'row', label: 'Row', className: 'w-16', render: r => <span className="text-slate-400 tabular-nums">{r.row_number ?? '—'}</span> },
+                              { key: 'name', label: 'Name', className: 'w-56', render: r => <span className="text-slate-800">{r.name || '—'}</span> },
+                              {
+                                key: 'content', label: 'What the row contains', render: r => (r.blank_row
+                                  ? <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">Blank row{r.preview?.length ? ` · ${r.preview[0]}` : ''}</span>
+                                  : <span className="text-slate-500">{(r.preview || []).join(' · ') || '—'}{r.filled_cells > 3 ? ` · +${r.filled_cells - 3} more` : ''}</span>),
+                              },
+                            ]}
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    {duplicates.length > 0 && (
+                      <div className="p-5 space-y-2">
+                        <p className="text-sm font-medium text-slate-800">{formatNumber(duplicates.length)} duplicate employee ID{duplicates.length === 1 ? '' : 's'}</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {duplicates.map(id => <span key={id} className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-600">{id}</span>)}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {/* Reconciliation workbench */}
           {activeTab === 'review' && reconciliationRun && (() => {

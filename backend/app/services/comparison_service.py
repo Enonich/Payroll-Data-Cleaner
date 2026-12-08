@@ -183,9 +183,12 @@ class ComparisonService:
             return None
         return result
 
+    # Lists shown on the page are capped so a broken file cannot produce a huge response.
+    PAGE_LIST_LIMIT = 5000
+
     @staticmethod
     def _sample_presence_rows(df: pd.DataFrame, id_col: str, name_col: Optional[str] = None,
-                              limit: int = 12) -> List[Dict[str, Any]]:
+                              limit: int = 12, basic_col: Optional[str] = None) -> List[Dict[str, Any]]:
         if df is None or len(df) == 0 or id_col not in df.columns:
             return []
 
@@ -193,6 +196,8 @@ class ComparisonService:
         subset_cols = [id_col]
         if name_col and name_col in df.columns and name_col not in subset_cols:
             subset_cols.append(name_col)
+        if basic_col and basic_col in df.columns and basic_col not in subset_cols:
+            subset_cols.append(basic_col)
 
         for _, row in df[subset_cols].head(limit).iterrows():
             item = {
@@ -200,26 +205,84 @@ class ComparisonService:
             }
             if name_col and name_col in subset_cols:
                 item['employee_name'] = ComparisonService._json_safe_scalar(row.get(name_col))
+            if basic_col and basic_col in subset_cols:
+                item['basic_salary'] = ComparisonService._json_safe_scalar(row.get(basic_col))
             sample.append(item)
         return sample
+
+    @classmethod
+    def _row_summary(cls, row: pd.Series, skip: set) -> Tuple[int, List[str]]:
+        """How many cells of a row hold something other than blank or zero, and a short preview
+        of them, so a reviewer can tell an empty template row from a real employee."""
+        filled = []
+        for column, value in row.items():
+            if column in skip or cls._is_blank_or_zero(value):
+                continue
+            filled.append(f"{str(column).strip()}: {cls._plain_text(value)}")
+        return len(filled), filled[:3]
 
     @staticmethod
     def _sample_missing_id_rows(df: pd.DataFrame, id_col: str,
                                 name_col: Optional[str] = None,
-                                limit: int = 15) -> List[Dict[str, Any]]:
-        """Return sample rows that have a missing or invalid Staff ID."""
+                                limit: int = 15,
+                                skip_columns: Optional[set] = None) -> List[Dict[str, Any]]:
+        """Rows that have a missing or invalid Staff ID, with their spreadsheet row number and
+        enough of their content to recognise them. A row with no name and at most one filled
+        cell (usually a running row number) is marked as a blank row."""
         if df is None or len(df) == 0:
             return []
+        skip = {id_col, name_col} | set(skip_columns or ())
         sample = []
-        for pos, (_, row) in enumerate(df.head(limit).iterrows(), start=1):
-            item: Dict[str, Any] = {
-                'row_number': pos,
+        for index, row in df.head(limit).iterrows():
+            name = ComparisonService._json_safe_scalar(row.get(name_col)) if name_col and name_col in df.columns else None
+            filled_count, preview = ComparisonService._row_summary(row, skip)
+            has_name = not ComparisonService._is_blank_or_zero(name)
+            sample.append({
+                'row_number': int(index) + 2 if isinstance(index, (int, np.integer)) else None,
                 'raw_id_value': ComparisonService._json_safe_scalar(row.get(id_col)),
-            }
-            if name_col and name_col in df.columns:
-                item['name'] = ComparisonService._json_safe_scalar(row.get(name_col))
-            sample.append(item)
+                'name': name if has_name else None,
+                'filled_cells': filled_count,
+                'preview': preview,
+                'blank_row': not has_name and filled_count <= 1,
+            })
         return sample
+
+    @classmethod
+    def _id_mismatch_candidates(
+        cls,
+        df1: pd.DataFrame,
+        df2: pd.DataFrame,
+        merge_col: str,
+        name_col1: Optional[str],
+        name_col2: Optional[str],
+        id_col1: str,
+        id_col2: str,
+    ) -> List[Dict[str, Any]]:
+        """Employees in only one file who look like the same person under a different ID.
+
+        Runs the name matcher on copies, so nothing is linked: the audit stays ID-only and
+        the pairs are shown for a reviewer, who can then run the audit with name matching."""
+        copy1, copy2 = df1.copy(), df2.copy()
+        links, suggestions = cls._match_unmatched_ids_by_name(
+            copy1, copy2, merge_col, name_col1, name_col2, id_col1, id_col2
+        )
+        pairs: List[Dict[str, Any]] = []
+        for synthetic_id, link in links.items():
+            rows1 = copy1[copy1[merge_col] == synthetic_id]
+            rows2 = copy2[copy2[merge_col] == synthetic_id]
+            if len(rows1) != 1 or len(rows2) != 1:
+                continue
+            pairs.append({
+                'file1_id': cls._json_safe_scalar(rows1.iloc[0][id_col1]),
+                'file2_id': cls._json_safe_scalar(rows2.iloc[0][id_col2]),
+                'file1_name': cls._json_safe_scalar(rows1.iloc[0][name_col1]),
+                'file2_name': cls._json_safe_scalar(rows2.iloc[0][name_col2]),
+                'score': link.get('score'),
+                'reason': link.get('reason'),
+                'confident': True,
+            })
+        pairs.extend(dict(suggestion, confident=False) for suggestion in suggestions)
+        return pairs
 
     @staticmethod
     def _build_employee_data_analytics(mismatches_df: pd.DataFrame,
@@ -746,7 +809,7 @@ class ComparisonService:
             return 0, [], df.iloc[0:0].copy()
         missing = df[df[basic_column].apply(cls._is_blank_or_zero)].copy()
         samples = []
-        for index, row in missing.head(20).iterrows():
+        for index, row in missing.head(cls.PAGE_LIST_LIMIT).iterrows():
             samples.append({
                 'row_number': int(index) + 2,
                 'employee_id': cls._json_safe_scalar(row.get(id_column)),
@@ -1066,6 +1129,19 @@ class ComparisonService:
             df2_work, id_col2, name_col2, basic_col2
         )
 
+        def missing_id_and_basic(df: pd.DataFrame, mask: pd.Series, basic_col: Optional[str]) -> int:
+            if not basic_col or basic_col not in df.columns:
+                return 0
+            return int((mask & df[basic_col].apply(ComparisonService._is_blank_or_zero)).sum())
+
+        id_mismatch_candidates = (
+            [dict(suggestion, confident=False) for suggestion in name_match_suggestions]
+            if match_unmatched_by_name
+            else ComparisonService._id_mismatch_candidates(
+                df1_work, df2_work, merge_col, name_col1, name_col2, id_col1, id_col2
+            )
+        )
+
         return {
             'total_file1': len(df1),
             'total_file2': len(df2),
@@ -1093,11 +1169,16 @@ class ComparisonService:
             'missing_basic_salary_sample_file1': missing_basic_sample1,
             'missing_basic_salary_sample_file2': missing_basic_sample2,
             'missing_id_sample_file1': ComparisonService._sample_missing_id_rows(
-                df1_work[missing_id_mask1], id_col1, name_col1
+                df1_work[missing_id_mask1], id_col1, name_col1,
+                limit=ComparisonService.PAGE_LIST_LIMIT, skip_columns={merge_col},
             ),
             'missing_id_sample_file2': ComparisonService._sample_missing_id_rows(
-                df2_work[missing_id_mask2], id_col2, name_col2
+                df2_work[missing_id_mask2], id_col2, name_col2,
+                limit=ComparisonService.PAGE_LIST_LIMIT, skip_columns={merge_col},
             ),
+            'missing_id_and_basic_count_file1': missing_id_and_basic(df1_work, missing_id_mask1, basic_col1),
+            'missing_id_and_basic_count_file2': missing_id_and_basic(df2_work, missing_id_mask2, basic_col2),
+            'id_mismatch_candidates': id_mismatch_candidates,
             'missing_ids_df1': df1_work[missing_id_mask1].drop(columns=[merge_col], errors='ignore'),
             'missing_ids_df2': df2_work[missing_id_mask2].drop(columns=[merge_col], errors='ignore'),
             'missing_basic_salary_df1': missing_basic_df1.drop(columns=[merge_col], errors='ignore'),
@@ -1110,11 +1191,15 @@ class ComparisonService:
                 only_in_file1_clean,
                 id_col1,
                 name_col1,
+                limit=ComparisonService.PAGE_LIST_LIMIT,
+                basic_col=basic_col1,
             ),
             'only_in_file2_preview': ComparisonService._sample_presence_rows(
                 only_in_file2_clean,
                 id_col2,
                 name_col2,
+                limit=ComparisonService.PAGE_LIST_LIMIT,
+                basic_col=basic_col2,
             ),
         }
 
