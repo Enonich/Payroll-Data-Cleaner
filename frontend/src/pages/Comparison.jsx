@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import Papa from 'papaparse';
-import { Check, Download, EyeOff, RotateCcw, Search, Settings, X } from 'lucide-react';
+import { ArrowLeftRight, Check, ChevronDown, Download, EyeOff, RotateCcw, Search, Settings, SlidersHorizontal, X } from 'lucide-react';
 import DataTable from '../components/DataTable';
 import FormField, { FieldTooltip } from '../components/FormField';
 import { findBestColumn } from '../utils/columnMatching';
@@ -586,6 +586,67 @@ const CAT_PILL = {
   auto: 'bg-slate-100 text-slate-500',
 };
 
+const CAT_DOT = {
+  earnings: 'bg-blue-500',
+  allowances: 'bg-emerald-500',
+  statutory_deductions: 'bg-rose-500',
+  non_statutory_deductions: 'bg-orange-500',
+  deductions: 'bg-red-500',
+  identity: 'bg-slate-400',
+  auto: 'bg-slate-300',
+};
+const CAT_LABEL = {
+  earnings: 'Earnings',
+  allowances: 'Allowances',
+  statutory_deductions: 'Statutory',
+  non_statutory_deductions: 'Non-statutory',
+  deductions: 'Deductions',
+  identity: 'Identity',
+  auto: 'Other',
+};
+
+// A small dropdown menu that closes on an outside click or Escape.
+function MenuButton({ label, children, align = 'right' }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = e => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    const onKey = e => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [open]);
+  return (
+    <div className="relative" ref={ref}>
+      <button type="button" onClick={() => setOpen(o => !o)} className="btn btn-secondary text-xs inline-flex items-center gap-1.5">
+        {label} <ChevronDown className="h-3 w-3" />
+      </button>
+      {open && (
+        <div
+          className={`absolute z-30 mt-1 min-w-[15rem] rounded-lg border border-slate-200 bg-white py-1 shadow-lg ${align === 'right' ? 'right-0' : 'left-0'}`}
+          onClick={() => setOpen(false)}
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MenuItem({ onClick, disabled, children }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="w-full text-left px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:hover:bg-white inline-flex items-center gap-2"
+    >
+      {children}
+    </button>
+  );
+}
+
 function ColumnClassificationPanel({
   mappings = [],
   file1Columns = [],
@@ -774,39 +835,26 @@ function MatchDetails({ matching, names }) {
 
 // ─── Audit type card selector ─────────────────────────────────────────────────
 const AUDIT_TYPES = [
-  { value: 'full', label: 'Full Payroll Audit', description: 'All mapped payroll fields — earnings, allowances and deductions.', accent: 'blue' },
-  { value: 'allowances', label: 'Allowances Audit', description: 'Allowance columns only.', accent: 'emerald' },
-  { value: 'deductions', label: 'Deductions Audit', description: 'Deduction and tax columns only.', accent: 'violet' },
+  { value: 'full', label: 'Full Payroll Audit', short: 'Full payroll', description: 'All mapped payroll fields — earnings, allowances and deductions.', accent: 'blue' },
+  { value: 'allowances', label: 'Allowances Audit', short: 'Allowances', description: 'Allowance columns only.', accent: 'emerald' },
+  { value: 'deductions', label: 'Deductions Audit', short: 'Deductions', description: 'Deduction and tax columns only.', accent: 'violet' },
 ];
 
-function AuditTypeSelector({ value, onChange }) {
+// One-line switch between audit types; the description shows as a tooltip.
+function AuditTypeSwitch({ value, onChange }) {
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-      {AUDIT_TYPES.map(opt => {
-        const active = value === opt.value;
-        const colors = {
-          blue: { border: 'border-blue-500', bg: 'bg-blue-50', title: 'text-blue-700', dot: 'bg-blue-500' },
-          emerald: { border: 'border-emerald-500', bg: 'bg-emerald-50', title: 'text-emerald-700', dot: 'bg-emerald-500' },
-          violet: { border: 'border-violet-500', bg: 'bg-violet-50', title: 'text-violet-700', dot: 'bg-violet-500' },
-        }[opt.accent];
-        return (
-          <button
-            key={opt.value}
-            type="button"
-            onClick={() => onChange(opt.value)}
-            className={`text-left rounded-xl border-2 p-4 transition-all focus:outline-none ${active
-                ? `${colors.border} ${colors.bg} shadow-sm`
-                : 'border-slate-200 bg-white hover:border-slate-300 hover:shadow-sm'
-              }`}
-          >
-            <div className="flex items-center gap-2 mb-1.5">
-              <span className={`h-2.5 w-2.5 rounded-full ${active ? colors.dot : 'bg-slate-300'}`} />
-              <span className={`text-sm font-semibold ${active ? colors.title : 'text-slate-700'}`}>{opt.label}</span>
-            </div>
-            <p className={`text-xs leading-relaxed ${active ? colors.title + ' opacity-80' : 'text-slate-500'}`}>{opt.description}</p>
-          </button>
-        );
-      })}
+    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs font-medium">
+      {AUDIT_TYPES.map(opt => (
+        <button
+          key={opt.value}
+          type="button"
+          title={opt.description}
+          onClick={() => onChange(opt.value)}
+          className={`px-3 py-1.5 rounded-md transition-colors ${value === opt.value ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}
+        >
+          {opt.short}
+        </button>
+      ))}
     </div>
   );
 }
@@ -1162,6 +1210,13 @@ const ISSUE_TYPE_FILTER_TYPES = Object.fromEntries(
 function issueMatchesTypeFilter(issue, filterValue) {
   const types = ISSUE_TYPE_FILTER_TYPES[filterValue];
   return types ? types.includes(issue.issue_type) : issue.issue_type === filterValue;
+}
+
+const GENERIC_EXPLANATION = /^.+ (changed by [-+]?[\d,]+(\.\d+)?|differs between .+ and .+)\.$/;
+
+function issueNote(issue) {
+  const text = String(issue?.explanation || '').trim();
+  return GENERIC_EXPLANATION.test(text) ? '' : text;
 }
 
 const DECISION_TEXT = {
@@ -1877,13 +1932,13 @@ function ModeTabBar({ mode, onChange }) {
     { value: 'column', label: 'Column Comparison' },
   ];
   return (
-    <div className="flex rounded-xl border border-slate-200 overflow-hidden w-fit bg-slate-50 p-1 gap-1">
+    <div className="flex rounded-lg border border-slate-200 overflow-hidden w-fit bg-slate-50 p-0.5 gap-0.5">
       {tabs.map(tab => (
         <button
           key={tab.value}
           type="button"
           onClick={() => onChange(tab.value)}
-          className={`px-5 py-2 rounded-lg text-sm font-medium transition-all ${mode === tab.value
+          className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-all ${mode === tab.value
               ? 'bg-white text-slate-900 shadow-sm'
               : 'text-slate-500 hover:text-slate-700 hover:bg-white/60'
             }`}
@@ -1931,6 +1986,11 @@ export default function Comparison() {
   const [mode, setMode] = useState('audit');   // 'audit' | 'column'
   const [auditType, setAuditType] = useState('full');    // 'full' | 'allowances' | 'deductions'
   const [showColumnClassification, setShowColumnClassification] = useState(false);
+  // Layout: setup folds into a one-line summary after a run; results are split into tabs.
+  const [setupCollapsed, setSetupCollapsed] = useState(false);
+  const [showFileOptions, setShowFileOptions] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [resultsTab, setResultsTab] = useState('review');
   const [reconFilter, setReconFilter] = useState('open'); // 'all' | 'open' | 'approved' | 'rejected' | 'ignored'
   const [reconSearch, setReconSearch] = useState('');
   const [reconTypeFilter, setReconTypeFilter] = useState('all');
@@ -2356,6 +2416,7 @@ export default function Comparison() {
       });
       const completedResult = { type: 'employee-data', ...data };
       setResult(completedResult);
+      setSetupCollapsed(true);
       window.localStorage.setItem(AUDIT_RESULT_STORAGE_KEY, JSON.stringify(completedResult));
       setReconciliationExport(null);
       if (data.reconciliation_run?.id) {
@@ -2930,20 +2991,8 @@ export default function Comparison() {
     ))
   ), [reconciliationRun]);
 
-  const selectedFilteredEmployeeCount = useMemo(() => (
-    filteredEmployeeIds.filter(id => selectedEmployeeIds.has(id)).length
-  ), [filteredEmployeeIds, selectedEmployeeIds]);
-
   function selectFilteredEmployees() {
     setSelectedEmployeeIds(prev => new Set([...prev, ...filteredEmployeeIds]));
-  }
-
-  function clearFilteredEmployeeSelection() {
-    setSelectedEmployeeIds(prev => {
-      const next = new Set(prev);
-      filteredEmployeeIds.forEach(id => next.delete(id));
-      return next;
-    });
   }
 
   function toggleVisibleEmployeeSelection() {
@@ -3012,8 +3061,8 @@ export default function Comparison() {
           <h1 className="text-base font-semibold text-slate-900">Compare &amp; Audit</h1>
           <p className="text-xs text-slate-500 mt-0.5">
             {mode === 'audit'
-              ? 'Run a structured payroll audit across two files with AI-assisted analysis.'
-              : 'Compare specific columns from two files side by side.'}
+              ? 'Audit two payroll files and review every difference.'
+              : 'Compare chosen columns from two files side by side.'}
           </p>
         </div>
         <div className="flex items-center gap-3 flex-wrap">
@@ -3035,225 +3084,210 @@ export default function Comparison() {
         </div>
       </div>
 
-      {/* ── Configuration card ────────────────────────────────────────────── */}
-      <div className="card divide-y divide-slate-100">
-
-        {/* File selection — shared between modes */}
+      {/* ── Setup ───────────────────────────────────────────────────────── */}
+      {setupCollapsed && result ? (
+        <div className="card px-5 py-3 flex flex-wrap items-center gap-x-5 gap-y-2">
+          <div className="flex items-center gap-2 text-sm min-w-0">
+            <span className="font-medium text-slate-900 truncate">{selectedFileNames.fileA || 'File 1'}</span>
+            <ArrowLeftRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+            <span className="font-medium text-slate-900 truncate">{selectedFileNames.fileB || 'File 2'}</span>
+          </div>
+          <p className="text-xs text-slate-500">
+            {mode === 'audit' ? (AUDIT_TYPES.find(t => t.value === auditType)?.label || 'Payroll audit') : 'Column comparison'}
+            {' · '}{formatNumber(activeMappings.length)} field{activeMappings.length === 1 ? '' : 's'}
+            {' · '}tolerance {Number(matchOptions.tolerance) || DEFAULT_TOLERANCE}
+            {mode === 'audit' && breakdownFile && ` · breakdown: ${files.find(f => f.id === breakdownFile)?.filename || 'selected'}`}
+          </p>
+          <div className="ml-auto flex items-center gap-2">
+            <button type="button" onClick={() => setSetupCollapsed(false)} className="btn btn-secondary text-xs">Change setup</button>
+            <button type="button" onClick={() => handleRun()} disabled={loading || !canRun} className="btn btn-primary text-xs">
+              {loading ? (mode === 'audit' ? 'Auditing…' : 'Comparing…') : 'Re-run'}
+            </button>
+          </div>
+        </div>
+      ) : (
+      <div className="card">
         <div className="p-5 space-y-4">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">File Selection</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Choose the two payroll exports to compare.</p>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* File 1 */}
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
-              <p className="text-xs font-semibold uppercase tracking-widest text-slate-500">File 1</p>
-              <FormField label="Payroll file" tooltip="The first payroll export.">
-                <select value={file1} onChange={e => { setFile1(e.target.value); mappingFilePair.current = ''; }} className="input">
-                  <option value="">Select file…</option>
-                  {files.map(f => <option key={f.id} value={f.id}>{f.filename}</option>)}
-                </select>
-              </FormField>
-              {file1 && files.find(f => f.id === file1)?.sheet_names?.length > 1 && (
-                <FormField label="Worksheet" tooltip="Choose which worksheet from this Excel workbook to compare.">
-                  <select
-                    value={files.find(f => f.id === file1).selected_sheet}
-                    onChange={e => handleComparisonSheetChange(file1, e.target.value)}
-                    className="input"
-                  >
-                    {files.find(f => f.id === file1).sheet_names.map(sheet => <option key={sheet} value={sheet}>{sheet}</option>)}
+            {[1, 2].map(n => {
+              const fileId = n === 1 ? file1 : file2;
+              const setFile = n === 1 ? setFile1 : setFile2;
+              const columns = n === 1 ? file1Columns : file2Columns;
+              const label = n === 1 ? file1Label : file2Label;
+              const setLabel = n === 1 ? setFile1Label : setFile2Label;
+              const idValue = matchOptions[`idCol${n}`];
+              const nameValue = matchOptions[`nameCol${n}`];
+              const meta = files.find(f => f.id === fileId);
+              // Column choices stay folded away unless one is needed.
+              const open = showFileOptions || (fileId && columns.length > 0 && !idValue);
+              return (
+                <div key={n} className="rounded-xl border border-slate-200 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-widest text-slate-400">File {n}</span>
+                    {fileId && (
+                      <button type="button" onClick={() => setShowFileOptions(v => !v)} className="text-xs font-medium text-blue-600 hover:text-blue-800">
+                        {open ? 'Hide columns' : 'Edit columns'}
+                      </button>
+                    )}
+                  </div>
+                  <select value={fileId} onChange={e => { setFile(e.target.value); mappingFilePair.current = ''; }} className="input" aria-label={`File ${n}`}>
+                    <option value="">Select file…</option>
+                    {files.map(f => <option key={f.id} value={f.id}>{f.filename}</option>)}
                   </select>
-                </FormField>
-              )}
-              {file1 && (
-                <FormField label="Custom File Label" tooltip="Label used for this file in reports.">
-                  <input
-                    type="text"
-                    value={file1Label}
-                    onChange={e => setFile1Label(e.target.value)}
-                    className="input text-xs"
-                    placeholder="e.g. HR File"
-                  />
-                </FormField>
-              )}
-              <FormField label="Employee ID column" tooltip="Column that uniquely identifies each employee in this file.">
-                <select value={matchOptions.idCol1} onChange={e => setMatchOptions(prev => ({ ...prev, idCol1: e.target.value }))} className="input">
-                  <option value="">Select ID column…</option>
-                  {file1Columns.map(col => <option key={col} value={col}>{col}</option>)}
-                </select>
-              </FormField>
-              {mode === 'audit' && (
-                <FormField label="Name column" tooltip="Optional. Used for name-mismatch checks in the audit.">
-                  <select value={matchOptions.nameCol1} onChange={e => setMatchOptions(prev => ({ ...prev, nameCol1: e.target.value }))} className="input">
-                    <option value="">No name column</option>
-                    {file1Columns.map(col => <option key={col} value={col}>{col}</option>)}
-                  </select>
-                </FormField>
-              )}
-            </div>
-
-            {/* File 2 */}
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
-              <p className="text-xs font-semibold uppercase tracking-widest text-slate-500">File 2</p>
-              <FormField label="Payroll file" tooltip="The second payroll export.">
-                <select value={file2} onChange={e => { setFile2(e.target.value); mappingFilePair.current = ''; }} className="input">
-                  <option value="">Select file…</option>
-                  {files.map(f => <option key={f.id} value={f.id}>{f.filename}</option>)}
-                </select>
-              </FormField>
-              {file2 && files.find(f => f.id === file2)?.sheet_names?.length > 1 && (
-                <FormField label="Worksheet" tooltip="Choose which worksheet from this Excel workbook to compare.">
-                  <select
-                    value={files.find(f => f.id === file2).selected_sheet}
-                    onChange={e => handleComparisonSheetChange(file2, e.target.value)}
-                    className="input"
-                  >
-                    {files.find(f => f.id === file2).sheet_names.map(sheet => <option key={sheet} value={sheet}>{sheet}</option>)}
-                  </select>
-                </FormField>
-              )}
-              {file2 && (
-                <FormField label="Custom File Label" tooltip="Label used for this file in reports.">
-                  <input
-                    type="text"
-                    value={file2Label}
-                    onChange={e => setFile2Label(e.target.value)}
-                    className="input text-xs"
-                    placeholder="e.g. Payroll File"
-                  />
-                </FormField>
-              )}
-              <FormField label="Employee ID column" tooltip="Must correspond to the same employees as File 1.">
-                <select value={matchOptions.idCol2} onChange={e => setMatchOptions(prev => ({ ...prev, idCol2: e.target.value }))} className="input">
-                  <option value="">Select ID column…</option>
-                  {file2Columns.map(col => <option key={col} value={col}>{col}</option>)}
-                </select>
-              </FormField>
-              {mode === 'audit' && (
-                <FormField label="Name column" tooltip="Paired with File 1 name column for name mismatch checks.">
-                  <select value={matchOptions.nameCol2} onChange={e => setMatchOptions(prev => ({ ...prev, nameCol2: e.target.value }))} className="input">
-                    <option value="">No name column</option>
-                    {file2Columns.map(col => <option key={col} value={col}>{col}</option>)}
-                  </select>
-                </FormField>
-              )}
-            </div>
+                  {meta?.sheet_names?.length > 1 && (
+                    <FormField label="Worksheet" tooltip="Choose which worksheet from this Excel workbook to compare.">
+                      <select value={meta.selected_sheet} onChange={e => handleComparisonSheetChange(fileId, e.target.value)} className="input">
+                        {meta.sheet_names.map(sheet => <option key={sheet} value={sheet}>{sheet}</option>)}
+                      </select>
+                    </FormField>
+                  )}
+                  {fileId && !open && (
+                    <p className="text-xs text-slate-500">
+                      Employee ID <span className="font-medium text-slate-700">{idValue || '—'}</span>
+                      {mode === 'audit' && <> · Name <span className="font-medium text-slate-700">{nameValue || 'none'}</span></>}
+                    </p>
+                  )}
+                  {fileId && open && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <FormField label="Employee ID column" tooltip={n === 1 ? 'Column that uniquely identifies each employee in this file.' : 'Must correspond to the same employees as File 1.'}>
+                        <select value={idValue} onChange={e => setMatchOptions(prev => ({ ...prev, [`idCol${n}`]: e.target.value }))} className="input">
+                          <option value="">Select ID column…</option>
+                          {columns.map(col => <option key={col} value={col}>{col}</option>)}
+                        </select>
+                      </FormField>
+                      {mode === 'audit' && (
+                        <FormField label="Name column" tooltip="Optional. Used for name checks and to link employees whose IDs differ.">
+                          <select value={nameValue} onChange={e => setMatchOptions(prev => ({ ...prev, [`nameCol${n}`]: e.target.value }))} className="input">
+                            <option value="">No name column</option>
+                            {columns.map(col => <option key={col} value={col}>{col}</option>)}
+                          </select>
+                        </FormField>
+                      )}
+                      <div className="sm:col-span-2">
+                        <FormField label="Label in reports" tooltip="Name used for this file in the results and exports.">
+                          <input type="text" value={label} onChange={e => setLabel(e.target.value)} className="input text-xs" placeholder={meta?.filename || (n === 1 ? 'e.g. HR File' : 'e.g. Payroll File')} />
+                        </FormField>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
-          {/* Matching options */}
-          <div className="flex flex-wrap items-center gap-4 pt-1">
-            <label className="flex items-center gap-1.5 text-sm">
-              <input
-                type="checkbox"
-                checked={matchOptions.normalizeIds}
-                onChange={e => setMatchOptions(prev => ({ ...prev, normalizeIds: e.target.checked }))}
-                className="rounded border-slate-300"
-              />
-              <span className="text-slate-800 font-medium">Normalize IDs</span>
-              <FieldTooltip label="Normalize IDs" text="Strips formatting from ID values so EMP-00123 and 123 can still match." />
-            </label>
-            <label className="flex items-center gap-1.5 text-sm text-slate-800">
-              <span className="font-medium">Numeric tolerance</span>
-              <FieldTooltip label="Numeric tolerance" text="Differences up to and including this amount are treated as equal and not flagged." />
-              <input type="number" min="0" step="0.01" value={matchOptions.tolerance}
-                onChange={e => setMatchOptions(prev => ({ ...prev, tolerance: e.target.value }))}
-                className="input w-24" />
-            </label>
+          <div className="flex flex-wrap items-center gap-3">
+            {mode === 'audit' && <AuditTypeSwitch value={auditType} onChange={setAuditType} />}
+            <button
+              type="button"
+              onClick={() => setShowSettings(v => !v)}
+              className={`text-xs font-medium inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition-colors ${showSettings ? 'bg-slate-100 text-slate-900' : 'text-slate-600 hover:bg-slate-50'}`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Settings
+              <span className="font-normal text-slate-400">
+                tolerance {matchOptions.tolerance === '' ? '—' : matchOptions.tolerance}
+                {mode === 'audit' && breakdownFile ? ' · breakdown file' : ''}
+              </span>
+            </button>
           </div>
 
-          {mode === 'audit' && (
-            <div className="rounded-xl border border-dashed border-slate-300 p-4 space-y-3">
-              <div>
-                <p className="text-xs font-semibold text-slate-800">Allowance &amp; deduction breakdown for File 1 <span className="font-normal text-slate-500">(optional)</span></p>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  A file with one row per employee and a column for each allowance and deduction. When you investigate an
-                  employee, it is checked against {selectedFileNames.fileA || 'File 1'}'s totals and compared item by item with {selectedFileNames.fileB || 'File 2'} to show where the difference is.
-                </p>
+          {showSettings && (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-3">
+                <label className="flex items-center gap-1.5 text-sm text-slate-800">
+                  <span className="font-medium">Numeric tolerance</span>
+                  <FieldTooltip label="Numeric tolerance" text="Differences up to and including this amount are treated as equal and not flagged." />
+                  <input type="number" min="0" step="0.01" value={matchOptions.tolerance}
+                    onChange={e => setMatchOptions(prev => ({ ...prev, tolerance: e.target.value }))}
+                    className="input w-24 ml-auto" />
+                </label>
+                <label className="flex items-center gap-1.5 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={matchOptions.normalizeIds}
+                    onChange={e => setMatchOptions(prev => ({ ...prev, normalizeIds: e.target.checked }))}
+                    className="rounded border-slate-300"
+                  />
+                  <span className="text-slate-800 font-medium">Normalize IDs</span>
+                  <FieldTooltip label="Normalize IDs" text="Strips formatting from ID values so EMP-00123 and 123 can still match." />
+                </label>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <FormField label="Breakdown file" tooltip="Upload it on the Upload page first.">
-                  <select value={breakdownFile} onChange={e => setBreakdownFile(e.target.value)} className="input">
-                    <option value="">No breakdown file</option>
-                    {files.filter(f => f.id !== file1 && f.id !== file2).map(f => <option key={f.id} value={f.id}>{f.filename}</option>)}
-                  </select>
-                </FormField>
-                {breakdownFile && (
-                  <FormField label="Employee ID column" tooltip="Holds the same IDs as File 1.">
-                    <select value={breakdownIdCol} onChange={e => setBreakdownIdCol(e.target.value)} className="input">
-                      <option value="">Detect automatically</option>
-                      {breakdownColumns.map(col => <option key={col} value={col}>{col}</option>)}
+              {mode === 'audit' && (
+                <div className="md:col-span-2 space-y-2">
+                  <p className="text-xs text-slate-500">
+                    <span className="font-medium text-slate-800">Allowance &amp; deduction breakdown</span> (optional) — one row per employee for{' '}
+                    {selectedFileNames.fileA || 'File 1'}. Investigations check it against that file's totals and trace differences item by item.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <select value={breakdownFile} onChange={e => setBreakdownFile(e.target.value)} className="input" aria-label="Breakdown file">
+                      <option value="">No breakdown file</option>
+                      {files.filter(f => f.id !== file1 && f.id !== file2).map(f => <option key={f.id} value={f.id}>{f.filename}</option>)}
                     </select>
-                  </FormField>
-                )}
-              </div>
+                    {breakdownFile && (
+                      <select value={breakdownIdCol} onChange={e => setBreakdownIdCol(e.target.value)} className="input" aria-label="Breakdown employee ID column">
+                        <option value="">ID column: detect automatically</option>
+                        {breakdownColumns.map(col => <option key={col} value={col}>ID column: {col}</option>)}
+                      </select>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* ── Payroll Audit mode config ────────────────────────────────────── */}
         {mode === 'audit' && (
-          <div className="p-5 space-y-4">
-            <SectionHeading
-              title="Audit Type"
-              subtitle="Choose what area of the payroll to focus on. Fields are auto-detected from your files."
-            />
-
-            <AuditTypeSelector value={auditType} onChange={setAuditType} />
-
-            {/* Auto-detected fields preview */}
-            {auditMappings.length > 0 && (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <p className="text-xs font-semibold text-slate-500 uppercase tracking-widest">
-                    Auto-detected fields ({auditMappings.length})
+          <div className="border-t border-slate-100 px-5 py-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              {auditMappings.length > 0 ? (
+                <>
+                  <p className="text-sm text-slate-800">
+                    <span className="font-semibold">{formatNumber(auditMappings.length)}</span> field{auditMappings.length === 1 ? '' : 's'} will be compared
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => setShowColumnClassification(s => !s)}
-                    className="text-xs text-blue-600 hover:text-blue-800 font-medium flex items-center gap-1"
-                  >
-                    {showColumnClassification ? '▾ Hide' : '▸ Classify columns'}
-                  </button>
-                </div>
-                {!showColumnClassification && (
-                  <div className="flex flex-wrap gap-2">
-                    {auditMappings.map((m, i) => (
-                      <span
-                        key={i}
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium ${CAT_PILL[m.category] || CAT_PILL.auto} border-transparent`}
-                      >
-                        {m.label || m.file1}
-                        {m.file1 !== m.file2 && <span className="opacity-60 font-normal ml-1">{m.file1} → {m.file2}</span>}
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    {Object.entries(auditMappings.reduce((acc, m) => {
+                      const cat = CAT_LABEL[m.category] ? m.category : 'auto';
+                      acc[cat] = (acc[cat] || 0) + 1;
+                      return acc;
+                    }, {})).map(([cat, count]) => (
+                      <span key={cat} className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                        <span className={`h-2 w-2 rounded-full ${CAT_DOT[cat]}`} />{CAT_LABEL[cat]} {count}
                       </span>
                     ))}
                   </div>
-                )}
-                {showColumnClassification && (
-                  <ColumnClassificationPanel
-                    mappings={auditMappings}
-                    file1Columns={file1Columns}
-                    file2Columns={file2Columns}
-                    onChangeCategoryOverride={handleCategoryOverride}
-                    onChangeThreshold={handleThresholdOverride}
-                    onChangeFile1Column={handleFile1ColumnOverride}
-                    onChangeFile2Column={handleFile2ColumnOverride}
-                    onChangeFieldLabel={handleFieldLabelOverride}
-                    onRemoveMapping={handleRemoveAuditMapping}
-                    onAddMapping={handleAddAuditMapping}
-                    onResetMappings={handleResetAuditMappings}
-                  />
-                )}
-              </div>
-            )}
-            {auditMappings.length === 0 && file1 && file2 && file1Columns.length > 0 && file2Columns.length > 0 && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                No matching fields found for this audit type. Try a different audit type or different files.
-              </div>
+                  <button type="button" onClick={() => setShowColumnClassification(v => !v)} className="text-xs font-medium text-blue-600 hover:text-blue-800">
+                    {showColumnClassification ? 'Hide fields' : 'Review fields'}
+                  </button>
+                </>
+              ) : (
+                <p className="text-sm text-slate-500">
+                  {file1 && file2 && file1Columns.length > 0 && file2Columns.length > 0
+                    ? 'No matching fields found for this audit type. Try another audit type or other files.'
+                    : 'Choose two files to see which fields will be compared.'}
+                </p>
+              )}
+              <button onClick={() => handleRun()} disabled={loading || !canRun} className="btn btn-primary px-6 ml-auto">
+                {loading ? 'Auditing…' : 'Start Audit'}
+              </button>
+            </div>
+
+            {showColumnClassification && auditMappings.length > 0 && (
+              <ColumnClassificationPanel
+                mappings={auditMappings}
+                file1Columns={file1Columns}
+                file2Columns={file2Columns}
+                onChangeCategoryOverride={handleCategoryOverride}
+                onChangeThreshold={handleThresholdOverride}
+                onChangeFile1Column={handleFile1ColumnOverride}
+                onChangeFile2Column={handleFile2ColumnOverride}
+                onChangeFieldLabel={handleFieldLabelOverride}
+                onRemoveMapping={handleRemoveAuditMapping}
+                onAddMapping={handleAddAuditMapping}
+                onResetMappings={handleResetAuditMappings}
+              />
             )}
 
-            {/* Undetected columns panel */}
-            {mode === 'audit' && undetectedCols.length > 0 && (
+            {undetectedCols.length > 0 && (
               <UndetectedColumnsPanel
                 rows={undetectedCols}
                 onChange={handleUndetectedColChange}
@@ -3262,18 +3296,12 @@ export default function Comparison() {
                 saving={savingColDef}
               />
             )}
-
-            <div className="flex justify-end pt-1">
-              <button onClick={() => handleRun()} disabled={loading || !canRun} className="btn btn-primary px-6">
-                {loading ? 'Auditing…' : 'Start Audit'}
-              </button>
-            </div>
           </div>
         )}
 
         {/* ── Column Comparison mode config ────────────────────────────────── */}
         {mode === 'column' && (
-          <div className="p-5 space-y-4">
+          <div className="border-t border-slate-100 p-5 space-y-4">
             <SectionHeading
               title="Column Pairs"
               subtitle="Pair a column from File 1 with a column in File 2 for each field you want to compare."
@@ -3330,6 +3358,7 @@ export default function Comparison() {
           </div>
         )}
       </div>
+      )}
 
       {/* ── Error card ────────────────────────────────────────────────────── */}
       {errorDetails && (
@@ -3354,7 +3383,27 @@ export default function Comparison() {
       )}
 
       {/* ── Results ───────────────────────────────────────────────────────── */}
-      {result?.type === 'employee-data' && result.summary && (
+      {result?.type === 'employee-data' && result.summary && (() => {
+        const fileIdFor = n => (n === 1 ? file1 : file2);
+        const hasDataQuality = [1, 2].some(n =>
+          (mode === 'audit' && ((result.summary?.[`missing_basic_salary_count_file${n}`] || 0) > 0 || basicSalaryDropStatus[fileIdFor(n)]))
+          || result.summary?.[`missing_id_count_file${n}`] > 0
+          || result.duplicate_id_samples?.[`file${n}`]?.length > 0);
+        const openCount = issuesWithDifferences.filter(i => i.status === 'open').length;
+        const tabs = [
+          reconciliationRun && {
+            value: 'review',
+            label: mode === 'audit' ? 'Review differences' : 'Differences',
+            count: mode === 'audit' ? openCount : issuesWithDifferences.length,
+          },
+          { value: 'summary', label: 'Summary' },
+          mode === 'audit' && { value: 'coverage', label: 'Missing employees', count: (result.summary.only_in_file1 || 0) + (result.summary.only_in_file2 || 0) },
+          hasDataQuality && { value: 'quality', label: 'Data quality' },
+        ].filter(Boolean);
+        const activeTab = tabs.some(t => t.value === resultsTab) ? resultsTab : tabs[0].value;
+        const downloads = Object.entries(result.files_created || {});
+
+        return (
         <div className="space-y-4">
 
           {/* Summary metrics — both modes */}
@@ -3367,9 +3416,59 @@ export default function Comparison() {
 
           <MatchDetails matching={result.matching_columns} names={result.name_columns} />
 
-          <AIAuditPanel audit={result.ai_audit} />
+          {/* Tabs: one view at a time instead of one long page */}
+          <div className="flex flex-wrap items-end gap-x-2 gap-y-2 border-b border-slate-200">
+            <div className="flex gap-1 -mb-px overflow-x-auto">
+              {tabs.map(tab => (
+                <button
+                  key={tab.value}
+                  type="button"
+                  onClick={() => setResultsTab(tab.value)}
+                  className={`px-3.5 py-2 text-sm font-medium border-b-2 whitespace-nowrap transition-colors ${activeTab === tab.value
+                    ? 'border-blue-600 text-slate-900'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'}`}
+                >
+                  {tab.label}
+                  {tab.count != null && (
+                    <span className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${activeTab === tab.value ? 'bg-blue-50 text-blue-700' : 'bg-slate-100 text-slate-500'}`}>
+                      {formatNumber(tab.count)}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+            <div className="ml-auto flex items-center gap-2 pb-1.5">
+              {mode === 'audit' && reconciliationRun && (
+                <button
+                  onClick={handleExportApprovedUpdates}
+                  disabled={exportingReconciliation || approvedIssueCount === 0}
+                  className="btn btn-primary text-xs disabled:opacity-40"
+                  title={approvedIssueCount === 0 ? 'Approve differences first' : undefined}
+                >
+                  {exportingReconciliation ? 'Exporting…' : `Export approved HR updates${approvedIssueCount ? ` (${formatNumber(approvedIssueCount)})` : ''}`}
+                </button>
+              )}
+              {(downloads.length > 0 || reconciliationRun) && (
+                <MenuButton label={<><Download className="h-3.5 w-3.5" /> Downloads</>}>
+                  {downloads.map(([name, id]) => (
+                    <MenuItem key={name} onClick={() => handleDownloadResult(typeof id === 'object' ? id.file_id : id)}>
+                      <Download className="h-3 w-3 text-slate-400" /> {auditFileDisplayName(name)}
+                    </MenuItem>
+                  ))}
+                  {reconciliationRun && (
+                    <MenuItem onClick={handleExportRoleDifferences} disabled={exportingRoleDifferences || roleDifferenceCount === 0}>
+                      <Download className="h-3 w-3 text-slate-400" /> {exportingRoleDifferences ? 'Exporting…' : `Role differences (${formatNumber(roleDifferenceCount)})`}
+                    </MenuItem>
+                  )}
+                </MenuButton>
+              )}
+            </div>
+          </div>
+
+          {activeTab === 'summary' && <AIAuditPanel audit={result.ai_audit} />}
 
           {/* Where the money differs */}
+          {activeTab === 'summary' && (
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
             {mode === 'audit' && (
               <div className="card p-5 xl:col-span-2 space-y-4">
@@ -3394,11 +3493,24 @@ export default function Comparison() {
               )}
             </div>
           </div>
+          )}
 
           {/* Who is in which file */}
-          {mode === 'audit' && (
+          {activeTab === 'coverage' && mode === 'audit' && (
             <div className="card p-5 space-y-4">
-              <SectionHeading title="Coverage Across Both Files" subtitle="Employees found in both files versus only one of them." />
+              <SectionHeading title="Employees in only one file" subtitle="Usually new hires and leavers, or the same person under a different ID.">
+                {unmatchedEmployeeIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleRunNameBasedAudit}
+                    disabled={runningNameAudit || loading}
+                    className="btn btn-secondary text-xs disabled:opacity-40"
+                    title="Link employees whose IDs differ between the files by comparing their names"
+                  >
+                    {runningNameAudit ? 'Matching by name…' : `Match by name (${formatNumber(unmatchedEmployeeIds.length)})`}
+                  </button>
+                )}
+              </SectionHeading>
               <StackedPresenceBar summary={result.summary} file1Name={selectedFileNames.fileA} file2Name={selectedFileNames.fileB} />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <PresenceList title={`Only in ${selectedFileNames.fileA}`} rows={result.presence_preview?.only_in_file1} dotClass="bg-amber-500" />
@@ -3408,7 +3520,7 @@ export default function Comparison() {
           )}
 
           {/* Rows that need attention before the numbers can be trusted */}
-          {(() => {
+          {activeTab === 'quality' && (() => {
             const fileNumbers = [1, 2];
             const fileLabel = n => (n === 1 ? selectedFileNames.fileA : selectedFileNames.fileB);
             const salaryBlocks = mode !== 'audit' ? [] : fileNumbers.filter(n => {
@@ -3510,72 +3622,22 @@ export default function Comparison() {
             );
           })()}
 
-          {result.files_created && Object.keys(result.files_created).length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-slate-500 mr-1">
-                {mode === 'audit' ? 'Download audit files:' : 'Download comparison files:'}
-              </span>
-              {Object.entries(result.files_created).map(([name, id]) => (
-                <button
-                  key={name}
-                  onClick={() => handleDownloadResult(typeof id === 'object' ? id.file_id : id)}
-                  className="btn btn-secondary text-xs inline-flex items-center gap-1.5"
-                >
-                  <Download className="h-3 w-3" /> {auditFileDisplayName(name)}
-                </button>
-              ))}
-            </div>
-          )}
-
           {/* Reconciliation workbench */}
-          {reconciliationRun && (() => {
+          {activeTab === 'review' && reconciliationRun && (() => {
             const pageCount = Math.max(1, Math.ceil(filteredIssues.length / reconPageSize));
             const totalIssues = (reconciliationRun.issues || []).length;
             const pagerButton = 'px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-white';
             const bulkButton = 'text-xs px-2.5 py-1 rounded-md border bg-white font-medium disabled:opacity-40 transition-colors';
             const rowAction = 'h-7 w-7 shrink-0 inline-flex items-center justify-center rounded-md border bg-white transition-colors disabled:opacity-40';
+            // Status is shown only on the "All" tab; on a status tab every row has the same one.
+            const showStatus = mode === 'audit' && reconFilter === 'all';
+            // Notes only appear when a row on this page has one; otherwise the column is empty space.
+            const showNotes = visibleReconciliationIssues.some(i => issueNote(i)
+              || (mode === 'audit' && i.status !== 'open' && (i.decided_by || i.decision_note)));
+            const columnCount = 7 + (showStatus ? 1 : 0) + (showNotes ? 1 : 0);
 
             return (
               <div className="card divide-y divide-slate-100">
-                <div className="p-5">
-                  <SectionHeading
-                    title={mode === 'column' ? 'Column Comparison Workbench' : 'Review Differences'}
-                    subtitle={mode === 'column'
-                      ? 'Differences flagged across the paired columns.'
-                      : 'Approve valid HR changes, reject incorrect differences, or ignore items that need no action.'}
-                  >
-                    <div className="flex flex-wrap gap-2 items-center">
-                      {unmatchedEmployeeIds.length > 0 && mode === 'audit' && (
-                        <button
-                          type="button"
-                          onClick={handleRunNameBasedAudit}
-                          disabled={runningNameAudit || loading}
-                          className="btn btn-secondary text-xs disabled:opacity-40"
-                          title="Link employees whose IDs differ between the files by comparing their names"
-                        >
-                          {runningNameAudit ? 'Matching by name…' : `Match unmatched by name (${unmatchedEmployeeIds.length})`}
-                        </button>
-                      )}
-                      <button
-                        onClick={handleExportRoleDifferences}
-                        disabled={exportingRoleDifferences || roleDifferenceCount === 0}
-                        className="btn btn-secondary text-xs disabled:opacity-40"
-                      >
-                        {exportingRoleDifferences ? 'Exporting…' : `Export role differences (${roleDifferenceCount})`}
-                      </button>
-                      {mode === 'audit' && (
-                        <button
-                          onClick={handleExportApprovedUpdates}
-                          disabled={exportingReconciliation || approvedIssueCount === 0}
-                          className="btn btn-primary text-xs disabled:opacity-40"
-                        >
-                          {exportingReconciliation ? 'Exporting…' : 'Export approved HR updates'}
-                        </button>
-                      )}
-                    </div>
-                  </SectionHeading>
-                </div>
-
                 {/* Filters */}
                 <div className="px-5 py-3 bg-slate-50/60 flex flex-wrap items-center gap-2">
                   {mode === 'audit' && (
@@ -3657,22 +3719,24 @@ export default function Comparison() {
                     />
                   )}
 
-                  <div className="ml-auto flex items-center gap-3 text-xs">
-                    <span className="text-slate-500">{formatNumber(filteredIssues.length)} issue{filteredIssues.length === 1 ? '' : 's'}</span>
-                    <button
-                      type="button"
-                      onClick={selectedFilteredEmployeeCount === filteredEmployeeIds.length ? clearFilteredEmployeeSelection : selectFilteredEmployees}
-                      disabled={filteredEmployeeIds.length === 0}
-                      className="text-blue-600 hover:text-blue-800 disabled:opacity-40 font-medium"
-                    >
-                      {selectedFilteredEmployeeCount === filteredEmployeeIds.length ? 'Clear selection' : 'Select all employees'}
-                    </button>
-                  </div>
                 </div>
 
                 {/* Selection and bulk actions */}
-                {(selectedEmployeeIds.size > 0 || (mode === 'audit' && filteredIssues.length > 0)) && (
+                {filteredIssues.length > 0 && (
                   <div className="px-5 py-2.5 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+                    {selectedEmployeeIds.size === 0 && (
+                      <div className="flex items-center gap-3">
+                        <span className="text-slate-500">{formatNumber(filteredIssues.length)} issue{filteredIssues.length === 1 ? '' : 's'}</span>
+                        <button
+                          type="button"
+                          onClick={selectFilteredEmployees}
+                          disabled={filteredEmployeeIds.length === 0}
+                          className="text-blue-600 hover:text-blue-800 disabled:opacity-40 font-medium"
+                        >
+                          Select all employees
+                        </button>
+                      </div>
+                    )}
                     {selectedEmployeeIds.size > 0 && (
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-slate-800">{selectedEmployeeIds.size} employee{selectedEmployeeIds.size === 1 ? '' : 's'} selected</span>
@@ -3764,22 +3828,25 @@ export default function Comparison() {
                           />
                         </th>
                         {/* .data-table uses a fixed layout, so give columns explicit widths and let Reason take the rest. */}
-                        {mode === 'audit' && <th className="w-24">Status</th>}
-                        <th className="w-36">Issue</th>
-                        <th className="w-40">Employee</th>
-                        <th className="w-36">Field</th>
-                        <th className="w-28 text-right">{reconciliationRun.file1_label || 'Original Value'}</th>
-                        <th className="w-28 text-right">{reconciliationRun.file2_label || 'New Value'}</th>
+                        {showStatus && <th className="w-24">Status</th>}
+                        <th className="w-44">Employee</th>
+                        <th className={showNotes ? 'w-48' : ''}>Field</th>
+                        <th className="w-32 text-right" title={reconciliationRun.file1_label || ''}><span className="block truncate">{reconciliationRun.file1_label || 'Original Value'}</span></th>
+                        <th className="w-32 text-right" title={reconciliationRun.file2_label || ''}><span className="block truncate">{reconciliationRun.file2_label || 'New Value'}</span></th>
                         <th className="w-28 text-right">Difference</th>
-                        <th>Reason</th>
-                        <th className={`${mode === 'audit' ? 'w-52' : 'w-28'} text-right`}>Actions</th>
+                        {showNotes && <th>Notes</th>}
+                        <th className={`${mode === 'audit' ? 'w-48' : 'w-28'} text-right`}>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {visibleReconciliationIssues.map(issue => {
-                        const hasDiff = issue.difference !== null && issue.difference !== undefined && issue.difference !== '' && !isNaN(Number(issue.difference));
-                        const parsedOld = parseNumericValue(issue.old_value);
-                        const parsedNew = parseNumericValue(issue.new_value);
+                        // Text fields (account numbers, names) are shown as written, never as money.
+                        const comparisonType = String(issue.source?.comparison_type || '').toLowerCase();
+                        const isTextField = !!comparisonType && !['currency', 'number', 'numeric'].includes(comparisonType);
+                        const hasDiff = !isTextField && issue.difference !== null && issue.difference !== undefined && issue.difference !== '' && !isNaN(Number(issue.difference));
+                        const parsedOld = isTextField ? NaN : parseNumericValue(issue.old_value);
+                        const parsedNew = isTextField ? NaN : parseNumericValue(issue.new_value);
+                        const note = issueNote(issue);
                         const isNumeric = hasDiff || (!isNaN(parsedOld) && !isNaN(parsedNew));
                         const diff = hasDiff
                           ? Number(issue.difference)
@@ -3799,7 +3866,7 @@ export default function Comparison() {
                                 onChange={() => toggleEmployeeSelection(issue.employee_id)}
                               />
                             </td>
-                            {mode === 'audit' && (
+                            {showStatus && (
                               <td>
                                 <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium capitalize ${STATUS_BADGE[issue.status] || STATUS_BADGE.ignored}`}>
                                   {issue.status}
@@ -3807,21 +3874,21 @@ export default function Comparison() {
                               </td>
                             )}
                             <td>
-                              <div className="text-xs font-medium text-slate-800">{formatIssueName(issue.issue_type)}</div>
-                              {confidence < 100 && (
-                                <div className="text-[10px] text-amber-700 mt-0.5">{confidence}% confidence</div>
-                              )}
+                              <div className="text-xs font-medium text-slate-900 truncate" title={issue.employee_name || ''}>{issue.employee_name || '—'}</div>
+                              <div className="text-[11px] text-slate-500 font-mono">{issue.employee_id || 'No ID'}</div>
                             </td>
                             <td>
-                              <div className="text-xs font-medium text-slate-900 font-mono">{issue.employee_id || '—'}</div>
-                              {issue.employee_name && <div className="text-[11px] text-slate-500 truncate max-w-[160px]" title={issue.employee_name}>{issue.employee_name}</div>}
+                              <div className="text-xs font-medium text-slate-800 truncate" title={issue.field || ''}>{issue.field || formatIssueName(issue.issue_type)}</div>
+                              <div className="text-[11px] text-slate-400 truncate">
+                                {issue.field ? formatIssueName(issue.issue_type) : ''}
+                                {confidence < 100 && <span className="text-amber-700">{issue.field ? ' · ' : ''}{confidence}% confidence</span>}
+                              </div>
                             </td>
-                            <td className="text-xs text-slate-700">{issue.field || '—'}</td>
-                            <td className="text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                              {!isNaN(parsedOld) ? formatCurrency(parsedOld) : (issue.old_value ?? '—')}
+                            <td className="text-right font-mono text-xs text-slate-500 tabular-nums">
+                              <span className="block truncate" title={String(issue.old_value ?? '')}>{!isNaN(parsedOld) ? formatCurrency(parsedOld) : (issue.old_value ?? '—')}</span>
                             </td>
-                            <td className="text-right font-mono text-xs text-slate-900 tabular-nums whitespace-nowrap">
-                              {!isNaN(parsedNew) ? formatCurrency(parsedNew) : (issue.new_value ?? '—')}
+                            <td className="text-right font-mono text-xs text-slate-900 tabular-nums">
+                              <span className="block truncate" title={String(issue.new_value ?? '')}>{!isNaN(parsedNew) ? formatCurrency(parsedNew) : (issue.new_value ?? '—')}</span>
                             </td>
                             <td className="text-right font-mono text-xs tabular-nums whitespace-nowrap">
                               {isNumeric && diff !== null ? (
@@ -3831,16 +3898,14 @@ export default function Comparison() {
                                   </span>
                                 )
                               ) : (
-                                <span className="text-slate-400 text-[11px] font-sans">Text change</span>
+                                <span className="text-slate-400 text-[11px] font-sans">Text</span>
                               )}
                             </td>
-                            <td>
-                              <div className="text-[11px] text-slate-700 leading-snug">{issue.explanation}</div>
-                              {mode === 'audit' && issue.suggested_action && (
-                                <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">{issue.suggested_action}</div>
-                              )}
+                            {showNotes && (
+                            <td title={issue.suggested_action || ''}>
+                              {note && <div className="text-[11px] text-slate-600 leading-snug">{note}</div>}
                               {mode === 'audit' && issue.status !== 'open' && (issue.decided_by || issue.decision_note) && (
-                                <div className={`text-[10px] mt-1 leading-snug ${DECISION_TEXT[issue.status] || 'text-slate-600'}`}>
+                                <div className={`text-[11px] ${note ? 'mt-1' : ''} leading-snug ${DECISION_TEXT[issue.status] || 'text-slate-600'}`}>
                                   <span className="font-medium capitalize">{issue.status}</span>
                                   {issue.decided_by && ` by ${issue.decided_by}`}
                                   {issue.decided_at && reconciliationRun.created_at && issue.decided_at < reconciliationRun.created_at && ' (earlier run)'}
@@ -3848,12 +3913,13 @@ export default function Comparison() {
                                 </div>
                               )}
                             </td>
+                            )}
                             <td>
                               <div className="flex items-center justify-end gap-1">
                                 <button
                                   onClick={() => handleOpenInvestigation(issue.employee_id)}
                                   disabled={!issue.employee_id}
-                                  className="text-[11px] px-2 h-7 whitespace-nowrap rounded-md border border-slate-200 bg-white font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition-colors"
+                                  className="text-[11px] px-2 h-7 whitespace-nowrap rounded-md font-medium text-blue-600 hover:bg-blue-50 disabled:opacity-40 transition-colors"
                                 >
                                   Investigate
                                 </button>
@@ -3895,7 +3961,7 @@ export default function Comparison() {
                         );
                       })}
                       {visibleReconciliationIssues.length === 0 && (
-                        <tr><td colSpan={mode === 'audit' ? 10 : 9} className="text-center py-6 text-sm text-slate-500">No issues match these filters.</td></tr>
+                        <tr><td colSpan={columnCount} className="text-center py-6 text-sm text-slate-500">No issues match these filters.</td></tr>
                       )}
                     </tbody>
                   </table>
@@ -3923,7 +3989,8 @@ export default function Comparison() {
             );
           })()}
         </div>
-      )}
+        );
+      })()}
 
       {/* ── Column Definitions Manager modal ───────────────────────────────── */}
       {showColDefsManager && (
