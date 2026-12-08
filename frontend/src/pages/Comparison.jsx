@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import Papa from 'papaparse';
+import { Check, Download, EyeOff, RotateCcw, Search, Settings, X } from 'lucide-react';
 import DataTable from '../components/DataTable';
 import FormField, { FieldTooltip } from '../components/FormField';
 import { findBestColumn } from '../utils/columnMatching';
@@ -243,22 +244,37 @@ function FieldImpactChart({ fieldSummary }) {
   );
 }
 
-function PresenceList({ title, rows, tone }) {
+function PresenceList({ title, rows, dotClass }) {
   return (
-    <div className={`rounded-xl border p-4 ${toneClasses[tone] || toneClasses.slate}`}>
-      <h3 className="text-sm font-semibold mb-3">{title}</h3>
+    <div className="min-w-0">
+      <h3 className="text-xs font-semibold text-slate-700 flex items-center gap-1.5 mb-2">
+        <span className={`inline-block h-2 w-2 rounded-full ${dotClass}`} />
+        {title}
+      </h3>
       {!rows || rows.length === 0 ? (
-        <p className="text-sm opacity-75">None</p>
+        <p className="text-xs text-slate-400">None</p>
       ) : (
-        <div className="space-y-2 max-h-64 overflow-y-auto">
+        <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
           {rows.map((row, index) => (
-            <div key={`${row.employee_id}-${index}`} className="rounded-lg bg-white/70 px-3 py-2 border border-white/60">
-              <div className="text-sm font-medium text-slate-900">{row.employee_id}</div>
-              {row.employee_name && <div className="text-xs text-slate-500">{row.employee_name}</div>}
+            <div key={`${row.employee_id}-${index}`} className="px-3 py-1.5 flex items-baseline gap-3 text-xs">
+              <span className="font-mono text-slate-500 w-16 flex-shrink-0">{row.employee_id}</span>
+              <span className="text-slate-800 truncate">{row.employee_name || '—'}</span>
             </div>
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function SectionHeading({ title, subtitle, children }) {
+  return (
+    <div className="flex items-start justify-between gap-3 flex-wrap">
+      <div>
+        <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
+        {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
+      </div>
+      {children}
     </div>
   );
 }
@@ -711,38 +727,36 @@ function ColumnClassificationPanel({
   );
 }
 
-function MatchingColumnsNotice({ matching }) {
-  if (!matching) return null;
-
-  const message = matching.auto_selected
-    ? `Matched employees using ${matching.id_col1} and ${matching.id_col2} because the selected columns ${matching.requested_id_col1} and ${matching.requested_id_col2} did not produce the best overlap.`
-    : `Matched employees using ${matching.id_col1} and ${matching.id_col2}.`;
-
-  return (
-    <div className="rounded-lg border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900">
-      <div className="font-medium">{message}</div>
-      <div className="text-xs text-blue-800 mt-1">
-        Overlap: {formatNumber(matching.overlap || 0)} employees; valid IDs: File 1 {formatNumber(matching.valid_ids_file1 || 0)}, File 2 {formatNumber(matching.valid_ids_file2 || 0)}.
-      </div>
-    </div>
-  );
-}
-
-function NameColumnsNotice({ names }) {
-  if (!names?.file1 && !names?.file2) return null;
+// One quiet line explaining how employees were matched. Only an automatic switch of the
+// ID columns is highlighted, because that is the one case the user did not choose.
+function MatchDetails({ matching, names }) {
+  if (!matching && !names?.file1 && !names?.file2) return null;
+  const hasNames = names?.file1 && names?.file2;
 
   return (
-    <div className="rounded-lg border border-emerald-100 bg-emerald-50 p-3 text-sm text-emerald-900">
-      <div className="font-medium">
-        {names.file1 && names.file2
-          ? `Name comparison uses ${names.file1} (File 1) and ${names.file2} (File 2).`
-          : 'Name columns were not selected, so name mismatches are not included in this audit.'}
-      </div>
-      {names.file1 && names.file2 && (
-        <div className="text-xs text-emerald-800 mt-1">
-          Names are compared as normalized tokens, so reordered names and middle-name additions are not treated as automatic mismatches.
+    <div className="space-y-2">
+      {matching?.auto_selected && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          Employees were matched on <strong>{matching.id_col1}</strong> and <strong>{matching.id_col2}</strong> instead of
+          the selected {matching.requested_id_col1} and {matching.requested_id_col2}, because they gave a better overlap.
         </div>
       )}
+      <p className="text-xs text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
+        {matching && (
+          <span>
+            Matched on <span className="text-slate-700 font-medium">{matching.id_col1}</span> ↔{' '}
+            <span className="text-slate-700 font-medium">{matching.id_col2}</span>
+            {' · '}{formatNumber(matching.overlap || 0)} shared of {formatNumber(matching.valid_ids_file1 || 0)} / {formatNumber(matching.valid_ids_file2 || 0)} valid IDs
+          </span>
+        )}
+        {(names?.file1 || names?.file2) && (
+          <span title={hasNames ? 'Reordered names and added middle names are not treated as mismatches.' : undefined}>
+            {hasNames
+              ? <>Names compared using <span className="text-slate-700 font-medium">{names.file1}</span> ↔ <span className="text-slate-700 font-medium">{names.file2}</span></>
+              : 'No name columns selected, so name mismatches are not checked'}
+          </span>
+        )}
+      </p>
     </div>
   );
 }
@@ -799,27 +813,27 @@ const UNDETECTED_CAT_OPTIONS = [
 ];
 
 function UndetectedColumnsPanel({ rows, onChange, onAddToAudit, onSaveToConfig, saving }) {
-  const [isExpanded, setIsExpanded] = useState(true);
+  // Collapsed by default: most of these are columns that exist in only one file and are
+  // not needed for the audit, so an open list just pushes "Start Audit" off the screen.
+  const [isExpanded, setIsExpanded] = useState(false);
 
   if (!rows || rows.length === 0) return null;
 
   const anySelected = rows.some(r => r.include);
 
   return (
-    <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 space-y-3">
-      <div className="flex items-start justify-between gap-2 flex-wrap">
+    <div className={`rounded-xl border p-4 space-y-3 ${isExpanded ? 'border-amber-200 bg-amber-50/60' : 'border-slate-200 bg-white'}`}>
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <button
           type="button"
           onClick={() => setIsExpanded(value => !value)}
           aria-expanded={isExpanded}
-          className="text-left"
+          className="text-left text-xs text-slate-600"
         >
-          <h3 className="text-sm font-semibold text-amber-900">
-            Undetected Columns ({rows.length})
-          </h3>
-          <p className="text-xs text-amber-700 mt-0.5">
-            {isExpanded ? '▾ Hide undetected columns' : '▸ Show undetected columns'}
-          </p>
+          <span className="font-semibold text-slate-800">{rows.length} column{rows.length === 1 ? '' : 's'} not matched automatically.</span>{' '}
+          <span className="text-blue-600 hover:text-blue-800 font-medium">
+            {isExpanded ? '▾ Hide' : '▸ Review and add to the audit'}
+          </span>
         </button>
         {isExpanded && (
           <div className="flex gap-2 flex-wrap">
@@ -1092,6 +1106,13 @@ function EmployeeRowTable({ label, row }) {
     </div>
   );
 }
+
+const STATUS_BADGE = {
+  open: 'bg-blue-50 text-blue-700',
+  approved: 'bg-emerald-50 text-emerald-700',
+  rejected: 'bg-rose-50 text-rose-700',
+  ignored: 'bg-slate-100 text-slate-600',
+};
 
 function formatIssueName(value) {
   return String(value || 'Issue')
@@ -1685,11 +1706,7 @@ export default function Comparison() {
       mappingFilePair.current = pairKey;
       const mappings = inferPayrollMappingsForType(file1Columns, file2Columns, auditType, mergedCatalog);
       setAuditMappings(mappings);
-      setUndetectedCols(computeUndetectedColumns(
-        file1Columns, file2Columns, mappings,
-        matchOptions.idCol1, matchOptions.idCol2,
-        matchOptions.nameCol1, matchOptions.nameCol2,
-      ));
+      setUndetectedCols(computeUndetectedColumns(file1Columns, file2Columns, mappings, ...identityColumns()));
     } else {
       const pairKey = `${file1}|${file2}`;
       if (mappingFilePair.current === pairKey) return;
@@ -1702,12 +1719,31 @@ export default function Comparison() {
     if (mode !== 'audit' || file1Columns.length === 0 || file2Columns.length === 0) return;
     const mappings = inferPayrollMappingsForType(file1Columns, file2Columns, auditType, mergedCatalog);
     setAuditMappings(mappings);
-    setUndetectedCols(computeUndetectedColumns(
-      file1Columns, file2Columns, mappings,
-      matchOptions.idCol1, matchOptions.idCol2,
-      matchOptions.nameCol1, matchOptions.nameCol2,
-    ));
+    setUndetectedCols(computeUndetectedColumns(file1Columns, file2Columns, mappings, ...identityColumns()));
   }, [auditType]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The ID and name columns are never payroll fields to audit, so keep them out of the
+  // "not matched automatically" list when the user picks different ones.
+  useEffect(() => {
+    const [id1, id2, name1, name2] = identityColumns();
+    const exclude1 = new Set([id1, name1].filter(Boolean));
+    const exclude2 = new Set([id2, name2].filter(Boolean));
+    setUndetectedCols(prev => {
+      const next = prev.filter(r => !exclude1.has(r.col1) && !exclude2.has(r.col2));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [matchOptions.idCol1, matchOptions.idCol2, matchOptions.nameCol1, matchOptions.nameCol2]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ID/name columns to leave out of the undetected list. Falls back to the inferred columns
+  // because the mapping effect runs in the same pass that resets the selections for a new file.
+  function identityColumns() {
+    return [
+      matchOptions.idCol1 || inferIdColumn(file1Columns),
+      matchOptions.idCol2 || inferIdColumn(file2Columns),
+      matchOptions.nameCol1 || inferNameColumn(file1Columns),
+      matchOptions.nameCol2 || inferNameColumn(file2Columns),
+    ];
+  }
 
   function addColumnMapping() {
     setColumnMappings(prev => [...prev, createEmptyMapping()]);
@@ -2276,7 +2312,13 @@ export default function Comparison() {
     if (name === 'only_in_file2') {
       return `Only in ${result?.file_labels?.file2 || selectedFileNames.fileB}`;
     }
-    return name;
+    // field_differences → "Field differences"; missing_ids_file1 → "Missing ids (EBITS.xlsx)"
+    const fileMatch = String(name).match(/_?file([12])$/);
+    const fileSuffix = fileMatch
+      ? ` (${fileMatch[1] === '1' ? (result?.file_labels?.file1 || selectedFileNames.fileA) : (result?.file_labels?.file2 || selectedFileNames.fileB)})`
+      : '';
+    const words = String(name).replace(/_?file[12]$/, '').replace(/_/g, ' ').trim();
+    return words.charAt(0).toUpperCase() + words.slice(1) + fileSuffix;
   }
 
   const previewColumns = useMemo(() => {
@@ -2510,13 +2552,23 @@ export default function Comparison() {
               : 'Compare specific columns from two files side by side.'}
           </p>
         </div>
-        <ModeTabBar
-          mode={mode}
-          onChange={next => {
-            setMode(next);
-            mappingFilePair.current = '';
-          }}
-        />
+        <div className="flex items-center gap-3 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setShowColDefsManager(true)}
+            className="btn btn-secondary text-xs inline-flex items-center gap-1.5"
+            title="Teach the app which column names belong to which payroll field"
+          >
+            <Settings className="h-3.5 w-3.5" /> Column definitions
+          </button>
+          <ModeTabBar
+            mode={mode}
+            onChange={next => {
+              setMode(next);
+              mappingFilePair.current = '';
+            }}
+          />
+        </div>
       </div>
 
       {/* ── Configuration card ────────────────────────────────────────────── */}
@@ -2637,9 +2689,6 @@ export default function Comparison() {
               <span className="text-slate-800 font-medium">Normalize IDs</span>
               <FieldTooltip label="Normalize IDs" text="Strips formatting from ID values so EMP-00123 and 123 can still match." />
             </label>
-            <span className="text-sm text-slate-500" title="Formatting is removed, but the complete employee ID is retained.">
-              Full employee IDs used
-            </span>
             <label className="flex items-center gap-1.5 text-sm text-slate-800">
               <span className="font-medium">Numeric tolerance</span>
               <FieldTooltip label="Numeric tolerance" text="Differences below this amount are treated as equal and not flagged." />
@@ -2653,21 +2702,10 @@ export default function Comparison() {
         {/* ── Payroll Audit mode config ────────────────────────────────────── */}
         {mode === 'audit' && (
           <div className="p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">Audit Type</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Choose what area of the payroll to focus on. Fields are auto-detected from your files.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowColDefsManager(true)}
-                className="text-xs text-blue-600 hover:text-blue-800 font-medium flex items-center gap-1 border border-blue-200 rounded-lg px-3 py-1.5 bg-blue-50 hover:bg-blue-100 transition-colors"
-              >
-                ⚙ Manage Column Definitions
-              </button>
-            </div>
+            <SectionHeading
+              title="Audit Type"
+              subtitle="Choose what area of the payroll to focus on. Fields are auto-detected from your files."
+            />
 
             <AuditTypeSelector value={auditType} onChange={setAuditType} />
 
@@ -2744,21 +2782,10 @@ export default function Comparison() {
         {/* ── Column Comparison mode config ────────────────────────────────── */}
         {mode === 'column' && (
           <div className="p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">Column Pairs</h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Map a column from File 1 to a column in File 2 for each field you want to compare. Configure categories and tolerance thresholds per column.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowColDefsManager(true)}
-                className="text-xs text-blue-600 hover:text-blue-800 font-medium flex items-center gap-1 border border-blue-200 rounded-lg px-3 py-1.5 bg-blue-50 hover:bg-blue-100 transition-colors"
-              >
-                ⚙ Manage Column Definitions
-              </button>
-            </div>
+            <SectionHeading
+              title="Column Pairs"
+              subtitle="Pair a column from File 1 with a column in File 2 for each field you want to compare."
+            />
 
             <ColumnClassificationPanel
               mappings={columnMappings}
@@ -2846,646 +2873,551 @@ export default function Comparison() {
             <MetricCard title={`Only In ${selectedFileNames.fileB}`} value={formatNumber(result.summary.only_in_file2)} subtitle={`Employees missing from ${selectedFileNames.fileA}`} tone="green" />
           </div>
 
-          {/* ── Detailed Comparison & Audit Results ─────────────────── */}
+          <MatchDetails matching={result.matching_columns} names={result.name_columns} />
+
           <AIAuditPanel audit={result.ai_audit} />
 
-              <MatchingColumnsNotice matching={result.matching_columns} />
-              <NameColumnsNotice names={result.name_columns} />
+          {/* Where the money differs */}
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            {mode === 'audit' && (
+              <div className="card p-5 xl:col-span-2 space-y-4">
+                <SectionHeading title="Differences by Field" subtitle="Fields with the largest total difference first." />
+                <FieldImpactChart fieldSummary={result.analytics?.field_summary} />
+              </div>
+            )}
+            <div className={`card p-5 space-y-4 self-start ${mode === 'column' ? 'xl:col-span-3' : ''}`}>
+              <SectionHeading title="Payroll Impact" subtitle={`${formatNumber(result.analytics?.numeric_fields_compared || 0)} numeric fields compared`} />
+              <div>
+                <div className="text-xs text-slate-500">Total absolute variance</div>
+                <div className="text-2xl font-semibold text-slate-900 mt-0.5">{formatCurrency(result.analytics?.total_abs_difference || 0)}</div>
+              </div>
+              {result.analytics?.largest_variance_field && (
+                <div className="pt-4 border-t border-slate-100">
+                  <div className="text-xs text-slate-500">Largest variance field</div>
+                  <div className="text-base font-semibold text-slate-900 mt-0.5">{result.analytics.largest_variance_field.field}</div>
+                  <div className="text-xs text-slate-600 mt-0.5">
+                    {formatCurrency(result.analytics.largest_variance_field.total_abs_difference || 0)} across {formatNumber(result.analytics.largest_variance_field.affected_employees || 0)} employees
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
 
-              <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-                {mode === 'audit' && (
-                  <div className="card p-4 xl:col-span-2 space-y-3">
-                    <div>
-                      <h2 className="text-sm font-medium text-slate-900">Coverage Across Both Files</h2>
-                      <p className="text-xs text-slate-500 mt-1">Shared employees versus records found in only one file.</p>
-                    </div>
-                    <StackedPresenceBar summary={result.summary} file1Name={selectedFileNames.fileA} file2Name={selectedFileNames.fileB} />
-                    {[1, 2].map(fileNumber => {
-                      const count = result.summary?.[`missing_basic_salary_count_file${fileNumber}`] || 0;
-                      const fileLabel = fileNumber === 1 ? selectedFileNames.fileA : selectedFileNames.fileB;
-                      const fileId = fileNumber === 1 ? file1 : file2;
-                      const dropStatus = basicSalaryDropStatus[fileId];
-                      if (!count && !dropStatus) return null;
-                      const rows = result[`missing_basic_salary_sample_file${fileNumber}`] || [];
-                      const download = result.files_created?.[`missing_basic_salary_file${fileNumber}`];
-                      return (
-                        <div key={fileNumber} className="pt-4 border-t border-rose-200 space-y-3">
-                          <div className="flex justify-between items-start gap-3">
-                            <div>
-                              <h3 className="text-sm font-semibold text-rose-800 flex items-center gap-1.5">
-                                <span>{count ? '⚠' : '✓'}</span> {count ? 'Flagged: Blank Basic Salary' : 'Basic Salary Cleanup'} in {fileLabel}
-                              </h3>
-                              <p className="text-xs text-slate-500 mt-1">
-                                {count
-                                  ? `${count} row${count === 1 ? '' : 's'} have a blank or zero basic salary. Every flagged row is available in the CSV download.`
-                                  : `No blank or zero basic salary rows remain. ${dropStatus.removedCount} row${dropStatus.removedCount === 1 ? '' : 's'} were dropped.`}
-                              </p>
-                              {dropStatus?.state === 'dropping' && <p className="text-xs text-amber-700 mt-1">Dropping flagged rows…</p>}
-                              {dropStatus?.state === 'failed' && <p className="text-xs text-rose-700 mt-1">Drop failed: {dropStatus.message}</p>}
-                            </div>
-                            <div className="flex items-center gap-3">
-                              {download && <button onClick={() => handleDownloadResult(download)} className="text-[10px] text-indigo-600 hover:text-indigo-800 font-semibold whitespace-nowrap">Download CSV</button>}
-                              {count > 0 && <button
-                                type="button"
-                                onClick={() => handleDropBlankBasicSalary(fileNumber)}
-                                disabled={droppingBasicSalaryFile === fileId || loading}
-                                className="text-[10px] text-rose-700 hover:text-rose-900 font-semibold whitespace-nowrap disabled:opacity-50"
-                              >
-                                {droppingBasicSalaryFile === fileId ? 'Dropping…' : 'Drop flagged rows'}
-                              </button>}
-                            </div>
-                          </div>
-                          <div className="max-h-48 overflow-y-auto text-xs divide-y divide-slate-100 bg-white rounded-lg border border-rose-200 px-3">
-                            {rows.map((row, index) => (
-                              <div key={`${row.employee_id}-${index}`} className="py-1.5 flex justify-between gap-2">
-                                <span className="font-mono text-slate-500">{row.employee_id || 'No ID'}</span>
-                                <span className="font-medium text-slate-700">{row.employee_name || '—'}</span>
-                                <span className="text-rose-600 font-mono">{row.basic_salary ?? 'Blank'}</span>
-                              </div>
-                            ))}
-                          </div>
+          {/* Who is in which file */}
+          {mode === 'audit' && (
+            <div className="card p-5 space-y-4">
+              <SectionHeading title="Coverage Across Both Files" subtitle="Employees found in both files versus only one of them." />
+              <StackedPresenceBar summary={result.summary} file1Name={selectedFileNames.fileA} file2Name={selectedFileNames.fileB} />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <PresenceList title={`Only in ${selectedFileNames.fileA}`} rows={result.presence_preview?.only_in_file1} dotClass="bg-amber-500" />
+                <PresenceList title={`Only in ${selectedFileNames.fileB}`} rows={result.presence_preview?.only_in_file2} dotClass="bg-rose-500" />
+              </div>
+            </div>
+          )}
+
+          {/* Rows that need attention before the numbers can be trusted */}
+          {(() => {
+            const fileNumbers = [1, 2];
+            const fileLabel = n => (n === 1 ? selectedFileNames.fileA : selectedFileNames.fileB);
+            const salaryBlocks = mode !== 'audit' ? [] : fileNumbers.filter(n => {
+              const fileId = n === 1 ? file1 : file2;
+              return (result.summary?.[`missing_basic_salary_count_file${n}`] || 0) > 0 || basicSalaryDropStatus[fileId];
+            });
+            const missingIdBlocks = fileNumbers.filter(n => result.summary?.[`missing_id_count_file${n}`] > 0);
+            const duplicateBlocks = fileNumbers.filter(n => result.duplicate_id_samples?.[`file${n}`]?.length > 0);
+            if (!salaryBlocks.length && !missingIdBlocks.length && !duplicateBlocks.length) return null;
+
+            const downloadLink = fileId => fileId && (
+              <button onClick={() => handleDownloadResult(fileId)} className="text-xs text-blue-600 hover:text-blue-800 font-medium inline-flex items-center gap-1 whitespace-nowrap">
+                <Download className="h-3 w-3" /> CSV
+              </button>
+            );
+
+            return (
+              <div className="card p-5 space-y-5">
+                <SectionHeading title="Data Quality" subtitle="Rows that could not be compared cleanly. Fix them in the source files and re-run for a complete audit." />
+
+                {salaryBlocks.map(n => {
+                  const count = result.summary?.[`missing_basic_salary_count_file${n}`] || 0;
+                  const fileId = n === 1 ? file1 : file2;
+                  const dropStatus = basicSalaryDropStatus[fileId];
+                  const rows = result[`missing_basic_salary_sample_file${n}`] || [];
+                  return (
+                    <div key={`salary-${n}`} className="space-y-2">
+                      <div className="flex justify-between items-start gap-3">
+                        <div>
+                          <h3 className="text-xs font-semibold text-slate-800">
+                            {count ? `Blank or zero basic salary in ${fileLabel(n)} (${count} row${count === 1 ? '' : 's'})` : `Basic salary cleanup in ${fileLabel(n)}`}
+                          </h3>
+                          {!count && dropStatus && (
+                            <p className="text-xs text-emerald-700 mt-0.5">{dropStatus.removedCount} row{dropStatus.removedCount === 1 ? '' : 's'} dropped; none remain.</p>
+                          )}
+                          {dropStatus?.state === 'dropping' && <p className="text-xs text-amber-700 mt-0.5">Dropping flagged rows…</p>}
+                          {dropStatus?.state === 'failed' && <p className="text-xs text-rose-700 mt-0.5">Drop failed: {dropStatus.message}</p>}
                         </div>
-                      );
-                    })}
+                        <div className="flex items-center gap-3">
+                          {downloadLink(result.files_created?.[`missing_basic_salary_file${n}`])}
+                          {count > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleDropBlankBasicSalary(n)}
+                              disabled={droppingBasicSalaryFile === fileId || loading}
+                              className="text-xs text-rose-700 hover:text-rose-900 font-medium whitespace-nowrap disabled:opacity-50"
+                            >
+                              {droppingBasicSalaryFile === fileId ? 'Dropping…' : 'Drop flagged rows'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {rows.length > 0 && (
+                        <div className="max-h-48 overflow-y-auto text-xs divide-y divide-slate-100 rounded-lg border border-slate-200">
+                          {rows.map((row, index) => (
+                            <div key={`${row.employee_id}-${index}`} className="px-3 py-1.5 grid grid-cols-[5rem_1fr_auto] gap-3">
+                              <span className="font-mono text-slate-500">{row.employee_id || 'No ID'}</span>
+                              <span className="text-slate-800 truncate">{row.employee_name || '—'}</span>
+                              <span className="text-rose-600 font-mono">{row.basic_salary ?? 'Blank'}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {missingIdBlocks.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {missingIdBlocks.map(n => (
+                      <div key={`ids-${n}`} className="space-y-2">
+                        <div className="flex justify-between items-center gap-3">
+                          <h3 className="text-xs font-semibold text-slate-800">
+                            Missing or invalid IDs in {fileLabel(n)} ({result.summary[`missing_id_count_file${n}`]} rows)
+                          </h3>
+                          {downloadLink(result.files_created?.[`missing_ids_file${n}`])}
+                        </div>
+                        <div className="max-h-48 overflow-y-auto text-xs divide-y divide-slate-100 rounded-lg border border-slate-200">
+                          {result[`missing_id_sample_file${n}`]?.map((row, i) => (
+                            <div key={i} className="px-3 py-1.5 grid grid-cols-[4.5rem_1fr_auto] gap-3">
+                              <span className="text-slate-400">Row {row.row_number}</span>
+                              <span className="text-slate-800 truncate">{row.name || '—'}</span>
+                              <span className="text-slate-400 font-mono">{row.raw_id_value !== null && row.raw_id_value !== undefined ? String(row.raw_id_value) : 'No ID'}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
 
-                <div className={`card p-4 space-y-3 ${mode === 'column' ? 'xl:col-span-3' : ''}`}>
-                  <div>
-                    <h2 className="text-sm font-medium text-slate-900">Payroll Impact</h2>
-                    <p className="text-xs text-slate-500 mt-1">Largest variance across numeric fields.</p>
+                {duplicateBlocks.map(n => (
+                  <div key={`dup-${n}`} className="text-xs">
+                    <span className="font-semibold text-slate-800">Duplicate IDs in {fileLabel(n)}: </span>
+                    <span className="font-mono text-slate-600">{result.duplicate_id_samples[`file${n}`].join(', ')}</span>
                   </div>
-                  <MetricCard
-                    title="Total Absolute Variance"
-                    value={formatCurrency(result.analytics?.total_abs_difference || 0)}
-                    subtitle={`${formatNumber(result.analytics?.numeric_fields_compared || 0)} numeric fields compared`}
-                    tone="slate"
-                  />
-                  {result.analytics?.largest_variance_field && (
-                    <div className="rounded-xl border border-slate-200 p-4 bg-slate-50">
-                      <div className="text-xs text-slate-500 uppercase tracking-[0.08em]">Largest variance field</div>
-                      <div className="text-lg font-semibold text-slate-900 mt-1">{result.analytics.largest_variance_field.field}</div>
-                      <div className="text-sm text-slate-600 mt-1">{formatCurrency(result.analytics.largest_variance_field.total_abs_difference || 0)} total variance</div>
-                      <div className="text-xs text-slate-500 mt-1">{formatNumber(result.analytics.largest_variance_field.affected_employees || 0)} employees affected</div>
-                    </div>
-                  )}
-                </div>
+                ))}
               </div>
+            );
+          })()}
 
-              {mode === 'audit' && (
-                <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-                  <div className="card p-4 xl:col-span-2 space-y-3">
-                    <div>
-                      <h2 className="text-sm font-medium text-slate-900">Difference Concentration By Field</h2>
-                      <p className="text-xs text-slate-500 mt-1">Fields with the largest difference volume are shown first.</p>
-                    </div>
-                    <FieldImpactChart fieldSummary={result.analytics?.field_summary} />
-                  </div>
-                  <div className="space-y-4">
-                    <PresenceList title={`Only In ${selectedFileNames.fileA}`} rows={result.presence_preview?.only_in_file1} tone="amber" />
-                    <PresenceList title={`Only In ${selectedFileNames.fileB}`} rows={result.presence_preview?.only_in_file2} tone="green" />
-                  </div>
-                </div>
-              )}
+          {result.files_created && Object.keys(result.files_created).length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-slate-500 mr-1">
+                {mode === 'audit' ? 'Download audit files:' : 'Download comparison files:'}
+              </span>
+              {Object.entries(result.files_created).map(([name, id]) => (
+                <button
+                  key={name}
+                  onClick={() => handleDownloadResult(typeof id === 'object' ? id.file_id : id)}
+                  className="btn btn-secondary text-xs inline-flex items-center gap-1.5"
+                >
+                  <Download className="h-3 w-3" /> {auditFileDisplayName(name)}
+                </button>
+              ))}
+            </div>
+          )}
 
-              {(result.summary?.missing_id_count_file1 > 0 || result.summary?.missing_id_count_file2 > 0) && (
-                <div className="card p-5 space-y-4 border-amber-200 bg-amber-50/20">
-                  <div>
-                    <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5 text-amber-800">
-                      <span>⚠</span> Employees with Missing or Invalid IDs
-                    </h2>
-                    <p className="text-xs text-slate-500 mt-1">
-                      These rows were excluded from comparison because their ID column was blank or could not be normalized.
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {result.summary.missing_id_count_file1 > 0 && (
-                      <div className="space-y-2 bg-white p-3 rounded-lg border border-slate-200">
-                        <div className="flex justify-between items-center">
-                          <h3 className="text-xs font-semibold text-slate-800">{selectedFileNames.fileA} ({result.summary.missing_id_count_file1} rows)</h3>
-                          {result.files_created?.missing_ids_file1 && (
-                            <button
-                              onClick={() => handleDownloadResult(result.files_created.missing_ids_file1)}
-                              className="text-[10px] text-indigo-600 hover:text-indigo-800 font-semibold"
-                            >
-                              Download CSV
-                            </button>
-                          )}
-                        </div>
-                        <div className="max-h-48 overflow-y-auto text-xs divide-y divide-slate-100">
-                          {result.missing_id_sample_file1?.map((row, i) => (
-                            <div key={i} className="py-1 flex justify-between">
-                              <span className="text-slate-400">Row {row.row_number}</span>
-                              <span className="font-medium text-slate-700">{row.name || '—'}</span>
-                              <span className="text-slate-400 font-mono">ID: {row.raw_id_value !== null ? String(row.raw_id_value) : 'None'}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+          {/* Reconciliation workbench */}
+          {reconciliationRun && (() => {
+            const pageCount = Math.max(1, Math.ceil(filteredIssues.length / reconPageSize));
+            const totalIssues = (reconciliationRun.issues || []).length;
+            const pagerButton = 'px-2 py-1 rounded border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-white';
+            const bulkButton = 'text-xs px-2.5 py-1 rounded-md border bg-white font-medium disabled:opacity-40 transition-colors';
+            const rowAction = 'h-7 w-7 shrink-0 inline-flex items-center justify-center rounded-md border bg-white transition-colors disabled:opacity-40';
 
-                    {result.summary.missing_id_count_file2 > 0 && (
-                      <div className="space-y-2 bg-white p-3 rounded-lg border border-slate-200">
-                        <div className="flex justify-between items-center">
-                          <h3 className="text-xs font-semibold text-slate-800">{selectedFileNames.fileB} ({result.summary.missing_id_count_file2} rows)</h3>
-                          {result.files_created?.missing_ids_file2 && (
-                            <button
-                              onClick={() => handleDownloadResult(result.files_created.missing_ids_file2)}
-                              className="text-[10px] text-indigo-600 hover:text-indigo-800 font-semibold"
-                            >
-                              Download CSV
-                            </button>
-                          )}
-                        </div>
-                        <div className="max-h-48 overflow-y-auto text-xs divide-y divide-slate-100">
-                          {result.missing_id_sample_file2?.map((row, i) => (
-                            <div key={i} className="py-1 flex justify-between">
-                              <span className="text-slate-400">Row {row.row_number}</span>
-                              <span className="font-medium text-slate-700">{row.name || '—'}</span>
-                              <span className="text-slate-400 font-mono">ID: {row.raw_id_value !== null ? String(row.raw_id_value) : 'None'}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {(result.duplicate_id_samples?.file1?.length > 0 || result.duplicate_id_samples?.file2?.length > 0) && (
-                <div className="card p-4 space-y-2">
-                  <h2 className="text-sm font-medium text-slate-900">Duplicate ID Samples</h2>
-                  {result.duplicate_id_samples.file1?.length > 0 && <p className="text-xs text-slate-600">{selectedFileNames.fileA}: {result.duplicate_id_samples.file1.join(', ')}</p>}
-                  {result.duplicate_id_samples.file2?.length > 0 && <p className="text-xs text-slate-600">{selectedFileNames.fileB}: {result.duplicate_id_samples.file2.join(', ')}</p>}
-                </div>
-              )}
-
-              {result.files_created && Object.keys(result.files_created).length > 0 && (
-                <div className="card p-4 space-y-2">
-                  <h2 className="text-sm font-medium text-slate-900">
-                    {mode === 'audit' ? 'Download Audit Files' : 'Download Comparison Files'}
-                  </h2>
-                  <div className="flex flex-wrap gap-1.5">
-                    {Object.entries(result.files_created).map(([name, id]) => (
-                      <button key={name} onClick={() => handleDownloadResult(typeof id === 'object' ? id.file_id : id)} className="btn btn-secondary text-xs">
-                        {auditFileDisplayName(name)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Reconciliation workbench */}
-              {reconciliationRun && (
-                <div className="card divide-y divide-slate-100">
-                  {/* Workbench Title Header */}
-                  <div className="p-5 flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-                    <div>
-                      <h2 className="text-sm font-semibold text-slate-900">
-                        {mode === 'column' ? 'Column Comparison Workbench' : 'Reconciliation Review Workbench'}
-                      </h2>
-                      <p className="text-xs text-slate-500 mt-1">
-                        {mode === 'column'
-                          ? 'Review differences flagged across matched columns for candidate employees.'
-                          : 'Approve valid HR changes, reject incorrect differences, or ignore items that do not need action.'}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-2.5 items-center">
-                      {/* Status filter tabs - only in audit mode */}
-                      {mode === 'audit' && (
-                        <div className="flex rounded-lg border border-slate-200 overflow-hidden bg-slate-50 p-0.5 text-xs font-medium">
-                          {['all', 'open', 'approved', 'rejected', 'ignored'].map(status => {
-                            const count = status === 'all'
-                              ? issuesWithDifferences.length
-                              : issuesWithDifferences.filter(issue => issue.status === status).length;
-
-                            const isActive = reconFilter === status;
-                            return (
-                              <button
-                                key={status}
-                                type="button"
-                                onClick={() => { setReconFilter(status); setReconPage(1); }}
-                                className={`px-2.5 py-1 rounded transition-all capitalize ${isActive
-                                    ? 'bg-white text-slate-900 shadow-sm border border-slate-200/40'
-                                    : 'text-slate-500 hover:text-slate-700 hover:bg-white/40'
-                                  }`}
-                              >
-                                {status} ({count})
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {/* Export Approved HR Updates - only in audit mode */}
-                      {mode === 'audit' && (
-                        <button
-                          onClick={handleExportApprovedUpdates}
-                          disabled={exportingReconciliation || approvedIssueCount === 0}
-                          className="btn btn-primary text-xs disabled:opacity-40"
-                        >
-                          {exportingReconciliation ? 'Exporting…' : 'Export Approved HR Updates'}
-                        </button>
-                      )}
-
-                      <button
-                        onClick={handleExportRoleDifferences}
-                        disabled={exportingRoleDifferences || roleDifferenceCount === 0}
-                        className="btn btn-secondary text-xs disabled:opacity-40"
-                      >
-                        {exportingRoleDifferences ? 'Exporting...' : `Export Role Differences (${roleDifferenceCount})`}
-                      </button>
+            return (
+              <div className="card divide-y divide-slate-100">
+                <div className="p-5">
+                  <SectionHeading
+                    title={mode === 'column' ? 'Column Comparison Workbench' : 'Review Differences'}
+                    subtitle={mode === 'column'
+                      ? 'Differences flagged across the paired columns.'
+                      : 'Approve valid HR changes, reject incorrect differences, or ignore items that need no action.'}
+                  >
+                    <div className="flex flex-wrap gap-2 items-center">
                       {unmatchedEmployeeIds.length > 0 && mode === 'audit' && (
                         <button
                           type="button"
                           onClick={handleRunNameBasedAudit}
                           disabled={runningNameAudit || loading}
                           className="btn btn-secondary text-xs disabled:opacity-40"
+                          title="Link employees whose IDs differ between the files by comparing their names"
                         >
-                          {runningNameAudit
-                            ? 'Running Name-Based Audit...'
-                            : `Compare Unmatched by Name (${unmatchedEmployeeIds.length})`}
+                          {runningNameAudit ? 'Matching by name…' : `Match unmatched by name (${unmatchedEmployeeIds.length})`}
                         </button>
                       )}
-                    </div>
-                  </div>
-
-                  {/* Search and Filters row */}
-                  <div className="px-5 py-3 bg-slate-50/50 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap gap-2 items-center flex-1">
-                      {/* Search Bar */}
-                      <input
-                        type="text"
-                        placeholder="Search Employee ID, Name, Field or Issue..."
-                        value={reconSearch}
-                        onChange={e => { setReconSearch(e.target.value); setReconPage(1); }}
-                        className="input text-xs w-full sm:w-64 py-1.5"
-                      />
-
-                      {/* Issue Type Select - only in audit mode */}
-                      {mode === 'audit' && (
-                        <select
-                          value={reconTypeFilter}
-                          onChange={e => { setReconTypeFilter(e.target.value); setReconPage(1); }}
-                          className="input text-xs w-full sm:w-52 py-1.5"
-                        >
-                          <option value="all">All Issue Types</option>
-                          <option value="basic_salary_change">Basic Salary Changes</option>
-                          <option value="annual_salary_change">Annual Salary Changes</option>
-                          <option value="take_home_change">Take Home Changes</option>
-                          <option value="salary_change">Other Salary Changes</option>
-                          <option value="allowance_change">Allowance Changes</option>
-                          <option value="statutory_deduction_change">Statutory Deduction Changes</option>
-                          <option value="non_statutory_deduction_change">Non-Statutory Deduction Changes</option>
-                          <option value="deduction_change">Deduction Changes</option>
-                          <option value="rank_change">Rank / Grade Changes</option>
-                          <option value="branch_change">Branch Changes</option>
-                          <option value="potential_new_hire">New Hires</option>
-                          <option value="potential_resignation">Resignations</option>
-                          <option value="possible_name_match">Possible Same Employee (similar name)</option>
-                          <option value="field_mismatch">Other Field Mismatches</option>
-                        </select>
-                      )}
-
-                      <select
-                        value={reconDifferenceOperator}
-                        onChange={e => { setReconDifferenceOperator(e.target.value); setReconPage(1); }}
-                        className="input text-xs w-40 py-1.5"
-                      >
-                        <option value="any">Any difference</option>
-                        <option value="greater_than">Difference greater than</option>
-                        <option value="less_than">Difference less than</option>
-                        <option value="equal_to">Difference equal to</option>
-                      </select>
-
-                      {reconDifferenceOperator !== 'any' && (
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={reconDifferenceValue}
-                          onChange={e => { setReconDifferenceValue(e.target.value); setReconPage(1); }}
-                          placeholder="Difference value"
-                          className="input text-xs w-36 py-1.5"
-                        />
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2 text-xs font-semibold">
-                      <span className="text-slate-500">Found {filteredIssues.length} matching issues</span>
                       <button
-                        type="button"
-                        onClick={selectedFilteredEmployeeCount === filteredEmployeeIds.length ? clearFilteredEmployeeSelection : selectFilteredEmployees}
-                        disabled={filteredEmployeeIds.length === 0}
-                        className="text-indigo-700 hover:text-indigo-900 disabled:opacity-40 font-medium"
+                        onClick={handleExportRoleDifferences}
+                        disabled={exportingRoleDifferences || roleDifferenceCount === 0}
+                        className="btn btn-secondary text-xs disabled:opacity-40"
                       >
-                        {selectedFilteredEmployeeCount === filteredEmployeeIds.length
-                          ? 'Clear Candidates'
-                          : 'Select all Candidates'}
+                        {exportingRoleDifferences ? 'Exporting…' : `Export role differences (${roleDifferenceCount})`}
                       </button>
+                      {mode === 'audit' && (
+                        <button
+                          onClick={handleExportApprovedUpdates}
+                          disabled={exportingReconciliation || approvedIssueCount === 0}
+                          className="btn btn-primary text-xs disabled:opacity-40"
+                        >
+                          {exportingReconciliation ? 'Exporting…' : 'Export approved HR updates'}
+                        </button>
+                      )}
                     </div>
-                  </div>
+                  </SectionHeading>
+                </div>
 
-                  {selectedEmployeeIds.size > 0 && (
-                    <div className="bg-indigo-50/60 px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-xs font-semibold text-indigo-900">
-                        {selectedEmployeeIds.size} employee(s) selected
-                      </div>
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenInvestigation(Array.from(selectedEmployeeIds))}
-                          className="text-xs px-2.5 py-1.5 rounded-lg border font-semibold bg-indigo-600 hover:bg-indigo-700 border-indigo-600 text-white transition-colors shadow-sm"
-                        >
-                          Investigate Selected
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedEmployeeIds(new Set())}
-                          className="text-xs px-2.5 py-1.5 rounded-lg border font-semibold bg-white hover:bg-slate-50 border-slate-200 text-slate-600 transition-colors"
-                        >
-                          Clear
-                        </button>
-                      </div>
+                {/* Filters */}
+                <div className="px-5 py-3 bg-slate-50/60 flex flex-wrap items-center gap-2">
+                  {mode === 'audit' && (
+                    <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-medium">
+                      {['open', 'approved', 'rejected', 'ignored', 'all'].map(status => {
+                        const count = status === 'all'
+                          ? issuesWithDifferences.length
+                          : issuesWithDifferences.filter(issue => issue.status === status).length;
+                        const isActive = reconFilter === status;
+                        return (
+                          <button
+                            key={status}
+                            type="button"
+                            onClick={() => { setReconFilter(status); setReconPage(1); }}
+                            className={`px-2.5 py-1 rounded-md capitalize transition-colors ${isActive
+                              ? 'bg-slate-900 text-white'
+                              : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                          >
+                            {status} <span className={isActive ? 'text-white/70' : 'text-slate-400'}>{formatNumber(count)}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
 
-                  {/* Bulk Action panel - only in audit mode */}
-                  {mode === 'audit' && filteredIssues.length > 0 && (
-                    <div className="bg-blue-50/50 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-                      <div className="text-xs font-semibold text-blue-900 flex items-center gap-1.5">
-                        <span className="inline-block w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
-                        Bulk Action on {filteredIssues.length} Filtered Issue(s) ({reconFilter !== 'all' ? reconFilter : 'all'} status):
+                  <div className="relative">
+                    <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      placeholder="Search ID, name, field…"
+                      value={reconSearch}
+                      onChange={e => { setReconSearch(e.target.value); setReconPage(1); }}
+                      className="input text-xs w-56 py-1.5 pl-8"
+                    />
+                  </div>
+
+                  {mode === 'audit' && (
+                    <select
+                      value={reconTypeFilter}
+                      onChange={e => { setReconTypeFilter(e.target.value); setReconPage(1); }}
+                      className="input text-xs w-48 py-1.5"
+                    >
+                      <option value="all">All issue types</option>
+                      <option value="basic_salary_change">Basic Salary Changes</option>
+                      <option value="annual_salary_change">Annual Salary Changes</option>
+                      <option value="take_home_change">Take Home Changes</option>
+                      <option value="salary_change">Other Salary Changes</option>
+                      <option value="allowance_change">Allowance Changes</option>
+                      <option value="statutory_deduction_change">Statutory Deduction Changes</option>
+                      <option value="non_statutory_deduction_change">Non-Statutory Deduction Changes</option>
+                      <option value="deduction_change">Deduction Changes</option>
+                      <option value="rank_change">Rank / Grade Changes</option>
+                      <option value="branch_change">Branch Changes</option>
+                      <option value="potential_new_hire">New Hires</option>
+                      <option value="potential_resignation">Resignations</option>
+                      <option value="possible_name_match">Possible Same Employee (similar name)</option>
+                      <option value="field_mismatch">Other Field Mismatches</option>
+                    </select>
+                  )}
+
+                  <select
+                    value={reconDifferenceOperator}
+                    onChange={e => { setReconDifferenceOperator(e.target.value); setReconPage(1); }}
+                    className="input text-xs w-40 py-1.5"
+                  >
+                    <option value="any">Any difference</option>
+                    <option value="greater_than">Difference greater than</option>
+                    <option value="less_than">Difference less than</option>
+                    <option value="equal_to">Difference equal to</option>
+                  </select>
+                  {reconDifferenceOperator !== 'any' && (
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={reconDifferenceValue}
+                      onChange={e => { setReconDifferenceValue(e.target.value); setReconPage(1); }}
+                      placeholder="Amount"
+                      className="input text-xs w-28 py-1.5"
+                    />
+                  )}
+
+                  <div className="ml-auto flex items-center gap-3 text-xs">
+                    <span className="text-slate-500">{formatNumber(filteredIssues.length)} issue{filteredIssues.length === 1 ? '' : 's'}</span>
+                    <button
+                      type="button"
+                      onClick={selectedFilteredEmployeeCount === filteredEmployeeIds.length ? clearFilteredEmployeeSelection : selectFilteredEmployees}
+                      disabled={filteredEmployeeIds.length === 0}
+                      className="text-blue-600 hover:text-blue-800 disabled:opacity-40 font-medium"
+                    >
+                      {selectedFilteredEmployeeCount === filteredEmployeeIds.length ? 'Clear selection' : 'Select all employees'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Selection and bulk actions */}
+                {(selectedEmployeeIds.size > 0 || (mode === 'audit' && filteredIssues.length > 0)) && (
+                  <div className="px-5 py-2.5 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs">
+                    {selectedEmployeeIds.size > 0 && (
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-slate-800">{selectedEmployeeIds.size} employee{selectedEmployeeIds.size === 1 ? '' : 's'} selected</span>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenInvestigation(Array.from(selectedEmployeeIds))}
+                          className="btn btn-primary text-xs py-1"
+                        >
+                          Investigate
+                        </button>
+                        <button type="button" onClick={() => setSelectedEmployeeIds(new Set())} className="text-slate-500 hover:text-slate-800 font-medium">
+                          Clear
+                        </button>
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
+                    )}
+                    {mode === 'audit' && filteredIssues.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                        <span className="text-slate-500 mr-1">
+                          {loadingBulk ? 'Applying…' : `Apply to all ${formatNumber(filteredIssues.length)} shown:`}
+                        </span>
                         <button
                           type="button"
                           onClick={() => handleBulkAction('approve')}
                           disabled={loadingBulk || filteredIssues.every(i => i.status === 'approved')}
-                          className="text-xs px-2.5 py-1.5 rounded-lg border font-semibold bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white disabled:opacity-40 transition-colors shadow-sm"
+                          className={`${bulkButton} border-emerald-200 text-emerald-700 hover:bg-emerald-50`}
                         >
-                          {loadingBulk ? 'Processing…' : 'Approve All'}
+                          Approve
                         </button>
                         <button
                           type="button"
                           onClick={() => handleBulkAction('reject')}
                           disabled={loadingBulk || filteredIssues.every(i => i.status === 'rejected')}
-                          className="text-xs px-2.5 py-1.5 rounded-lg border font-semibold bg-rose-600 hover:bg-rose-700 border-rose-600 text-white disabled:opacity-40 transition-colors shadow-sm"
+                          className={`${bulkButton} border-rose-200 text-rose-700 hover:bg-rose-50`}
                         >
-                          {loadingBulk ? 'Processing…' : 'Reject All'}
+                          Reject
                         </button>
                         <button
                           type="button"
                           onClick={() => handleBulkAction('ignore')}
                           disabled={loadingBulk || filteredIssues.every(i => i.status === 'ignored')}
-                          className="text-xs px-2.5 py-1.5 rounded-lg border font-semibold bg-slate-600 hover:bg-slate-700 border-slate-600 text-white disabled:opacity-40 transition-colors shadow-sm"
+                          className={`${bulkButton} border-slate-200 text-slate-600 hover:bg-slate-50`}
                         >
-                          {loadingBulk ? 'Processing…' : 'Ignore All'}
+                          Ignore
                         </button>
                         {reconFilter !== 'open' && (
                           <button
                             type="button"
                             onClick={() => handleBulkAction('reopen')}
                             disabled={loadingBulk || filteredIssues.every(i => i.status === 'open')}
-                            className="text-xs px-2.5 py-1.5 rounded-lg border font-semibold bg-blue-600 hover:bg-blue-700 border-blue-600 text-white disabled:opacity-40 transition-colors shadow-sm"
+                            className={`${bulkButton} border-blue-200 text-blue-700 hover:bg-blue-50`}
                           >
-                            {loadingBulk ? 'Processing…' : 'Reopen All'}
+                            Reopen
                           </button>
                         )}
                       </div>
-                    </div>
-                  )}
-
-                  {reconciliationExport?.files && Object.keys(reconciliationExport.files).length > 0 && (
-                    <div className="px-5 py-3 rounded-md border border-emerald-100 bg-emerald-50">
-                      <div className="text-xs font-medium text-emerald-900 mb-2">Generated HR update files</div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {Object.entries(reconciliationExport.files).map(([name, meta]) => (
-                          <button key={name} onClick={() => handleDownloadResult(meta.file_id)} className="btn btn-secondary text-xs">
-                            {name} ({formatNumber(meta.records)})
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="overflow-hidden">
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th className="w-8">
-                            <input
-                              type="checkbox"
-                              title="Select all previewed employees on this page"
-                              aria-label="Select all previewed employees on this page"
-                              disabled={visibleEmployeeIds.length === 0}
-                              checked={visibleEmployeeIds.length > 0 && visibleEmployeeIds.every(id => selectedEmployeeIds.has(id))}
-                              onChange={toggleVisibleEmployeeSelection}
-                            />
-                          </th>
-                          {mode === 'audit' && <th>Status</th>}
-                          <th>Issue</th>
-                          <th>Employee</th>
-                          <th>Field</th>
-                          <th>{reconciliationRun.file1_label || 'Original Value'}</th>
-                          <th>{reconciliationRun.file2_label || 'New Value'}</th>
-                          <th>Difference</th>
-                          <th>Reason</th>
-                          <th>Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {visibleReconciliationIssues.map(issue => {
-                          const hasDiff = issue.difference !== null && issue.difference !== undefined && issue.difference !== '' && !isNaN(Number(issue.difference));
-                          const parsedOld = parseNumericValue(issue.old_value);
-                          const parsedNew = parseNumericValue(issue.new_value);
-                          const isNumeric = hasDiff || (!isNaN(parsedOld) && !isNaN(parsedNew));
-
-                          const diff = hasDiff
-                            ? Number(issue.difference)
-                            : (!isNaN(parsedOld) && !isNaN(parsedNew) ? parsedNew - parsedOld : null);
-
-                          const isPos = diff > 0;
-                          const isZero = diff !== null && Math.abs(diff) < 0.0001;
-
-                          const colorClass = isZero ? 'text-slate-500' : isPos ? 'text-emerald-600 font-semibold' : 'text-rose-600 font-semibold';
-                          const bgClass = isZero ? 'bg-slate-50' : isPos ? 'bg-emerald-50/50' : 'bg-rose-50/50';
-                          const borderClass = isZero ? 'border-slate-200/60' : isPos ? 'border-emerald-100' : 'border-rose-100';
-
-                          let statusBadgeClass = 'inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border ';
-                          if (issue.status === 'approved') statusBadgeClass += 'bg-emerald-100 border-emerald-200 text-emerald-800';
-                          else if (issue.status === 'open') statusBadgeClass += 'bg-blue-100 border-blue-200 text-blue-800';
-                          else if (issue.status === 'rejected') statusBadgeClass += 'bg-rose-100 border-rose-200 text-rose-800';
-                          else statusBadgeClass += 'bg-slate-100 border-slate-200 text-slate-700';
-
-                          return (
-                            <tr key={issue.id}>
-                              <td>
-                                <input
-                                  type="checkbox"
-                                  disabled={!issue.employee_id}
-                                  checked={!!issue.employee_id && selectedEmployeeIds.has(issue.employee_id)}
-                                  onChange={() => toggleEmployeeSelection(issue.employee_id)}
-                                />
-                              </td>
-                              {mode === 'audit' && (
-                                <td>
-                                  <span className={statusBadgeClass}>
-                                    {issue.status}
-                                  </span>
-                                </td>
-                              )}
-                              <td>
-                                <div className="font-semibold text-slate-800 text-xs">{issue.issue_type.replaceAll('_', ' ')}</div>
-                                <div className="text-[10px] text-slate-400 font-medium mt-0.5">{Math.round((issue.confidence || 0) * 100)}% confidence</div>
-                              </td>
-                              <td>
-                                <div className="text-xs font-semibold text-slate-900">{issue.employee_id || '-'}</div>
-                                {issue.employee_name && <div className="text-[10px] text-slate-500 font-medium truncate max-w-[120px]" title={issue.employee_name}>{issue.employee_name}</div>}
-                              </td>
-                              <td className="text-xs font-medium text-slate-700">{issue.field || '-'}</td>
-                              <td>
-                                <div className="px-2 py-0.5 bg-slate-50 border border-slate-200/60 rounded-md font-mono text-[11px] text-slate-700 min-w-[70px] text-right shadow-sm inline-block">
-                                  {!isNaN(parsedOld) ? formatCurrency(parsedOld) : (issue.old_value ?? '-')}
-                                </div>
-                              </td>
-                              <td>
-                                <div className="px-2 py-0.5 bg-indigo-50/50 border border-indigo-100 rounded-md font-mono text-[11px] text-indigo-900 min-w-[70px] text-right shadow-sm inline-block">
-                                  {!isNaN(parsedNew) ? formatCurrency(parsedNew) : (issue.new_value ?? '-')}
-                                </div>
-                              </td>
-                              <td>
-                                {isNumeric && diff !== null ? (
-                                  !isZero && (
-                                    <div className={`px-2 py-0.5 ${bgClass} border ${borderClass} rounded-md font-mono text-[11px] ${colorClass} min-w-[65px] text-right shadow-sm inline-block`}>
-                                      {`${isPos ? '+' : ''}${formatCurrency(diff)}`}
-                                    </div>
-                                  )
-                                ) : (
-                                  <span className="text-slate-400 text-[10px] italic font-medium">Text change</span>
-                                )}
-                              </td>
-                              <td>
-                                <div className="max-w-[200px] text-[11px] text-slate-700 leading-relaxed font-medium">{issue.explanation}</div>
-                                {mode === 'audit' && issue.suggested_action && (
-                                  <div className="text-[10px] text-slate-400 mt-1 italic">{issue.suggested_action}</div>
-                                )}
-                              </td>
-                              <td>
-                                <div className="flex flex-wrap gap-1">
-                                  <button
-                                    onClick={() => handleOpenInvestigation(issue.employee_id)}
-                                    disabled={!issue.employee_id}
-                                    className="text-[11px] px-2 py-1 rounded border font-semibold bg-indigo-50 hover:bg-indigo-100/80 border-indigo-200 text-indigo-700 disabled:opacity-40 transition-colors shadow-sm"
-                                  >
-                                    Investigate
-                                  </button>
-                                  {mode === 'audit' && (
-                                    <>
-                                      {issue.status !== 'approved' && (
-                                        <button
-                                          onClick={() => handleReconciliationAction(issue.id, 'approve')}
-                                          disabled={reconciliationActionId === issue.id}
-                                          className="text-[11px] px-2 py-1 rounded border font-semibold bg-emerald-50 hover:bg-emerald-100/80 border-emerald-200 text-emerald-700 disabled:opacity-40 transition-colors shadow-sm"
-                                        >
-                                          Approve
-                                        </button>
-                                      )}
-                                      {issue.status !== 'rejected' && (
-                                        <button
-                                          onClick={() => handleReconciliationAction(issue.id, 'reject')}
-                                          disabled={reconciliationActionId === issue.id}
-                                          className="text-[11px] px-2 py-1 rounded border font-semibold bg-rose-50 hover:bg-rose-100/80 border-rose-200 text-rose-700 disabled:opacity-40 transition-colors shadow-sm"
-                                        >
-                                          Reject
-                                        </button>
-                                      )}
-                                      {issue.status !== 'ignored' && (
-                                        <button
-                                          onClick={() => handleReconciliationAction(issue.id, 'ignore')}
-                                          disabled={reconciliationActionId === issue.id}
-                                          className="text-[11px] px-2 py-1 rounded border font-semibold bg-slate-50 hover:bg-slate-100/80 border-slate-200 text-slate-600 disabled:opacity-40 transition-colors shadow-sm"
-                                        >
-                                          Ignore
-                                        </button>
-                                      )}
-                                      {issue.status !== 'open' && (
-                                        <button
-                                          onClick={() => handleReconciliationAction(issue.id, 'reopen')}
-                                          disabled={reconciliationActionId === issue.id}
-                                          className="text-[11px] px-2 py-1 rounded border font-semibold bg-blue-50 hover:bg-blue-100/80 border-blue-200 text-blue-700 disabled:opacity-40 transition-colors shadow-sm"
-                                        >
-                                          Reopen
-                                        </button>
-                                      )}
-                                    </>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                        {visibleReconciliationIssues.length === 0 && (
-                          <tr><td colSpan={mode === 'audit' ? 10 : 9} className="text-center py-6 text-sm text-slate-500">No reconciliation issues found.</td></tr>
-                        )}
-                      </tbody>
-                    </table>
+                    )}
                   </div>
+                )}
 
-                  {/* Pagination footer */}
-                  {filteredIssues.length > 0 && (
-                    <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs border-t border-slate-100 bg-slate-50/50 font-medium">
-                      <div className="text-slate-500">
-                        Showing {((reconPage - 1) * reconPageSize) + 1}–{Math.min(reconPage * reconPageSize, filteredIssues.length)} of {filteredIssues.length} issue(s)
-                        {filteredIssues.length < (reconciliationRun.issues || []).length && ` (filtered from ${(reconciliationRun.issues || []).length} total)`}
-                      </div>
+                {reconciliationExport?.files && Object.keys(reconciliationExport.files).length > 0 && (
+                  <div className="px-5 py-3 bg-emerald-50/70 flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-emerald-900 mr-1">HR update files ready:</span>
+                    {Object.entries(reconciliationExport.files).map(([name, meta]) => (
+                      <button key={name} onClick={() => handleDownloadResult(meta.file_id)} className="btn btn-secondary text-xs inline-flex items-center gap-1.5">
+                        <Download className="h-3 w-3" /> {name} ({formatNumber(meta.records)})
+                      </button>
+                    ))}
+                  </div>
+                )}
 
-                      {/* Pagination Controls */}
-                      {Math.ceil(filteredIssues.length / reconPageSize) > 1 && (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={reconPage === 1}
-                            onClick={() => setReconPage(1)}
-                            className="px-2 py-1 border rounded hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent"
-                          >
-                            « First
-                          </button>
-                          <button
-                            type="button"
-                            disabled={reconPage === 1}
-                            onClick={() => setReconPage(p => Math.max(1, p - 1))}
-                            className="px-2 py-1 border rounded hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent"
-                          >
-                            ‹ Prev
-                          </button>
-                          <span className="text-slate-600 px-1">
-                            Page {reconPage} of {Math.ceil(filteredIssues.length / reconPageSize)}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={reconPage === Math.ceil(filteredIssues.length / reconPageSize)}
-                            onClick={() => setReconPage(p => Math.min(Math.ceil(filteredIssues.length / reconPageSize), p + 1))}
-                            className="px-2 py-1 border rounded hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent"
-                          >
-                            Next ›
-                          </button>
-                          <button
-                            type="button"
-                            disabled={reconPage === Math.ceil(filteredIssues.length / reconPageSize)}
-                            onClick={() => setReconPage(Math.ceil(filteredIssues.length / reconPageSize))}
-                            className="px-2 py-1 border rounded hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent"
-                          >
-                            Last »
-                          </button>
-                        </div>
+                <div className="overflow-x-auto">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th className="w-8">
+                          <input
+                            type="checkbox"
+                            title="Select all employees on this page"
+                            aria-label="Select all employees on this page"
+                            disabled={visibleEmployeeIds.length === 0}
+                            checked={visibleEmployeeIds.length > 0 && visibleEmployeeIds.every(id => selectedEmployeeIds.has(id))}
+                            onChange={toggleVisibleEmployeeSelection}
+                          />
+                        </th>
+                        {/* .data-table uses a fixed layout, so give columns explicit widths and let Reason take the rest. */}
+                        {mode === 'audit' && <th className="w-24">Status</th>}
+                        <th className="w-36">Issue</th>
+                        <th className="w-40">Employee</th>
+                        <th className="w-36">Field</th>
+                        <th className="w-28 text-right">{reconciliationRun.file1_label || 'Original Value'}</th>
+                        <th className="w-28 text-right">{reconciliationRun.file2_label || 'New Value'}</th>
+                        <th className="w-28 text-right">Difference</th>
+                        <th>Reason</th>
+                        <th className={`${mode === 'audit' ? 'w-52' : 'w-28'} text-right`}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleReconciliationIssues.map(issue => {
+                        const hasDiff = issue.difference !== null && issue.difference !== undefined && issue.difference !== '' && !isNaN(Number(issue.difference));
+                        const parsedOld = parseNumericValue(issue.old_value);
+                        const parsedNew = parseNumericValue(issue.new_value);
+                        const isNumeric = hasDiff || (!isNaN(parsedOld) && !isNaN(parsedNew));
+                        const diff = hasDiff
+                          ? Number(issue.difference)
+                          : (!isNaN(parsedOld) && !isNaN(parsedNew) ? parsedNew - parsedOld : null);
+                        const isPos = diff > 0;
+                        const isZero = diff !== null && Math.abs(diff) < 0.0001;
+                        const confidence = Math.round((issue.confidence || 0) * 100);
+                        const busy = reconciliationActionId === issue.id;
+
+                        return (
+                          <tr key={issue.id}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                disabled={!issue.employee_id}
+                                checked={!!issue.employee_id && selectedEmployeeIds.has(issue.employee_id)}
+                                onChange={() => toggleEmployeeSelection(issue.employee_id)}
+                              />
+                            </td>
+                            {mode === 'audit' && (
+                              <td>
+                                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium capitalize ${STATUS_BADGE[issue.status] || STATUS_BADGE.ignored}`}>
+                                  {issue.status}
+                                </span>
+                              </td>
+                            )}
+                            <td>
+                              <div className="text-xs font-medium text-slate-800">{formatIssueName(issue.issue_type)}</div>
+                              {confidence < 100 && (
+                                <div className="text-[10px] text-amber-700 mt-0.5">{confidence}% confidence</div>
+                              )}
+                            </td>
+                            <td>
+                              <div className="text-xs font-medium text-slate-900 font-mono">{issue.employee_id || '—'}</div>
+                              {issue.employee_name && <div className="text-[11px] text-slate-500 truncate max-w-[160px]" title={issue.employee_name}>{issue.employee_name}</div>}
+                            </td>
+                            <td className="text-xs text-slate-700">{issue.field || '—'}</td>
+                            <td className="text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                              {!isNaN(parsedOld) ? formatCurrency(parsedOld) : (issue.old_value ?? '—')}
+                            </td>
+                            <td className="text-right font-mono text-xs text-slate-900 tabular-nums whitespace-nowrap">
+                              {!isNaN(parsedNew) ? formatCurrency(parsedNew) : (issue.new_value ?? '—')}
+                            </td>
+                            <td className="text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                              {isNumeric && diff !== null ? (
+                                !isZero && (
+                                  <span className={isPos ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-semibold'}>
+                                    {`${isPos ? '+' : ''}${formatCurrency(diff)}`}
+                                  </span>
+                                )
+                              ) : (
+                                <span className="text-slate-400 text-[11px] font-sans">Text change</span>
+                              )}
+                            </td>
+                            <td>
+                              <div className="text-[11px] text-slate-700 leading-snug">{issue.explanation}</div>
+                              {mode === 'audit' && issue.suggested_action && (
+                                <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">{issue.suggested_action}</div>
+                              )}
+                            </td>
+                            <td>
+                              <div className="flex items-center justify-end gap-1">
+                                <button
+                                  onClick={() => handleOpenInvestigation(issue.employee_id)}
+                                  disabled={!issue.employee_id}
+                                  className="text-[11px] px-2 h-7 whitespace-nowrap rounded-md border border-slate-200 bg-white font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition-colors"
+                                >
+                                  Investigate
+                                </button>
+                                {mode === 'audit' && (
+                                  <>
+                                    {issue.status !== 'approved' && (
+                                      <button onClick={() => handleReconciliationAction(issue.id, 'approve')} disabled={busy}
+                                        title="Approve" aria-label="Approve"
+                                        className={`${rowAction} border-emerald-200 text-emerald-700 hover:bg-emerald-50`}>
+                                        <Check className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                    {issue.status !== 'rejected' && (
+                                      <button onClick={() => handleReconciliationAction(issue.id, 'reject')} disabled={busy}
+                                        title="Reject" aria-label="Reject"
+                                        className={`${rowAction} border-rose-200 text-rose-700 hover:bg-rose-50`}>
+                                        <X className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                    {issue.status !== 'ignored' && (
+                                      <button onClick={() => handleReconciliationAction(issue.id, 'ignore')} disabled={busy}
+                                        title="Ignore" aria-label="Ignore"
+                                        className={`${rowAction} border-slate-200 text-slate-500 hover:bg-slate-50`}>
+                                        <EyeOff className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                    {issue.status !== 'open' && (
+                                      <button onClick={() => handleReconciliationAction(issue.id, 'reopen')} disabled={busy}
+                                        title="Reopen" aria-label="Reopen"
+                                        className={`${rowAction} border-blue-200 text-blue-700 hover:bg-blue-50`}>
+                                        <RotateCcw className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {visibleReconciliationIssues.length === 0 && (
+                        <tr><td colSpan={mode === 'audit' ? 10 : 9} className="text-center py-6 text-sm text-slate-500">No issues match these filters.</td></tr>
                       )}
-                    </div>
-                  )}
+                    </tbody>
+                  </table>
                 </div>
-              )}
 
-
+                {/* Pagination footer */}
+                {filteredIssues.length > 0 && (
+                  <div className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-50/60">
+                    <div className="text-slate-500">
+                      {formatNumber(((reconPage - 1) * reconPageSize) + 1)}–{formatNumber(Math.min(reconPage * reconPageSize, filteredIssues.length))} of {formatNumber(filteredIssues.length)}
+                      {filteredIssues.length < totalIssues && ` (filtered from ${formatNumber(totalIssues)})`}
+                    </div>
+                    {pageCount > 1 && (
+                      <div className="flex items-center gap-1.5">
+                        <button type="button" disabled={reconPage === 1} onClick={() => setReconPage(1)} className={pagerButton}>« First</button>
+                        <button type="button" disabled={reconPage === 1} onClick={() => setReconPage(p => Math.max(1, p - 1))} className={pagerButton}>‹ Prev</button>
+                        <span className="text-slate-600 px-1">Page {reconPage} of {pageCount}</span>
+                        <button type="button" disabled={reconPage === pageCount} onClick={() => setReconPage(p => Math.min(pageCount, p + 1))} className={pagerButton}>Next ›</button>
+                        <button type="button" disabled={reconPage === pageCount} onClick={() => setReconPage(pageCount)} className={pagerButton}>Last »</button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
