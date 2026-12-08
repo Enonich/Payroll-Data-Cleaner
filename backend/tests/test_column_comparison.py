@@ -290,3 +290,35 @@ def test_review_issues_carry_name_link_confidence_and_suggestions():
     assert possible["old_value"] == "A1 - Kojo Annan"
     assert possible["new_value"] == "B1 - Kojo Anane"
     assert possible["confidence"] < 0.88
+
+
+def test_one_cent_differences_are_within_a_one_cent_tolerance():
+    # 1034.64 - 1034.63 is 0.0100000000002 in floating point; it must not beat a 0.01 tolerance.
+    df1 = pd.DataFrame([
+        {"id": "E1", "PF": 1034.63},
+        {"id": "E2", "PF": 9207.34},
+        {"id": "E3", "PF": 500.00},
+    ])
+    df2 = pd.DataFrame([
+        {"id": "E1", "PF": 1034.64},
+        {"id": "E2", "PF": 9207.36},
+        {"id": "E3", "PF": 500.004},
+    ])
+    result = ComparisonService.compare_employee_data(
+        df1, df2, id_col1="id", id_col2="id",
+        column_mappings=[{"file1": "PF", "file2": "PF", "label": "PF", "type": "currency"}],
+        normalize_ids=True, keep_digits=0, tolerance=0.01, match_unmatched_by_name=False,
+    )
+    mismatches = result["mismatches_df"]
+    assert list(mismatches["employee_id"]) == ["E2"]
+    assert mismatches.iloc[0]["difference"] == 0.02
+
+
+def test_salary_comparison_uses_the_same_tolerance_rule():
+    df1 = pd.DataFrame([{"id": "E1", "Basic": 1034.63}, {"id": "E2", "Basic": 2000.00}])
+    df2 = pd.DataFrame([{"id": "E1", "Basic": 1034.64}, {"id": "E2", "Basic": 2000.02}])
+    result = ComparisonService.compare_salaries(
+        df1, df2, "id", "id", "Basic", "Basic", normalize_ids=True, keep_digits=0, tolerance=0.01,
+    )
+    assert result["with_differences"] == 1
+    assert result["without_differences"] == 1

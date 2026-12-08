@@ -111,3 +111,16 @@ def test_breakdown_with_plain_item_names_and_a_bare_total_column():
     assert {c["column"] for c in group["components"]} == {"Entertainment", "Fuel", "Car Maintenance", "Rent", "Utility", "Meals"}
     assert group["stated_total"]["column"] == "Total" and group["adds_up"] is True
     assert P.summarize_group(row, "deductions")["components"] == []
+
+
+@pytest.mark.parametrize("difference, tolerance, expected", [
+    (1034.64 - 1034.63, 0.01, False),   # 0.0100000000002 in floating point
+    (0.02, 0.01, True),
+    (-0.02, 0.01, True),
+    (0.004, 0.0, False),                # less than a cent rounds away
+    (0.01, 0.0, True),
+    (0.05, 0.05, False),
+    (None, 0.01, False),
+])
+def test_exceeds_tolerance_counts_whole_cents(difference, tolerance, expected):
+    assert P.exceeds_tolerance(difference, tolerance) is expected

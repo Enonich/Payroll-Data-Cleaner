@@ -10,6 +10,7 @@ import numpy as np
 from rapidfuzz import fuzz as rapidfuzz_fuzz, process as rapidfuzz_process
 from app.services.cleaning_service import DataCleaningService
 from app.services.column_definition_service import get_catalog
+from app.services.payroll_components import exceeds_tolerance
 
 
 class ComparisonService:
@@ -767,7 +768,7 @@ class ComparisonService:
         normalized2 = ComparisonService._normalize_comparison_value(value2, value_type)
 
         if value_type in ('currency', 'number', 'numeric'):
-            return abs(float(normalized2) - float(normalized1)) > tolerance
+            return exceeds_tolerance(float(normalized2) - float(normalized1), tolerance)
 
         numeric1, formatted1 = ComparisonService._formatted_numeric_value(value1)
         numeric2, formatted2 = ComparisonService._formatted_numeric_value(value2)
@@ -954,8 +955,8 @@ class ComparisonService:
                     if value_type in ('currency', 'number', 'numeric'):
                         clean1 = DataCleaningService.clean_currency_value(value1)
                         clean2 = DataCleaningService.clean_currency_value(value2)
-                        issue['difference'] = clean2 - clean1
-                        issue['abs_difference'] = abs(clean2 - clean1)
+                        issue['difference'] = round(clean2 - clean1, 2)
+                        issue['abs_difference'] = abs(issue['difference'])
                         issue['threshold'] = field_tolerance
                     if name_col1 and merged_col_name(name_col1, 'file1') in merged.columns:
                         issue['file1_name'] = row[merged_col_name(name_col1, 'file1')]
@@ -1217,12 +1218,16 @@ class ComparisonService:
         sal2_col = f'{salary_col2}_file2'
 
         # Calculate difference
-        merged['Difference'] = merged[sal2_col] - merged[sal1_col]
+        # Rounded to cents so float error (0.0100000000002) doesn't push a difference over the
+        # tolerance; a difference equal to the tolerance counts as no difference.
+        merged['Difference'] = (merged[sal2_col] - merged[sal1_col]).round(2)
         merged['Abs_Difference'] = merged['Difference'].abs()
-        
+
         # Separate by difference
-        no_diff = merged[merged['Abs_Difference'] < tolerance].copy()
-        with_diff = merged[merged['Abs_Difference'] >= tolerance].copy()
+        known = merged['Abs_Difference'].notna()
+        differs = merged['Abs_Difference'].apply(lambda value: exceeds_tolerance(value, tolerance))
+        no_diff = merged[known & ~differs].copy()
+        with_diff = merged[known & differs].copy()
         
         # Sort by absolute difference
         with_diff = with_diff.sort_values('Abs_Difference', ascending=False)

@@ -43,6 +43,17 @@ COMPONENT_GROUPS = ("allowances", "deductions")
 MONEY_TOLERANCE = 0.01
 
 
+def exceeds_tolerance(difference: Optional[float], tolerance: float = MONEY_TOLERANCE) -> bool:
+    """True when an amount difference is larger than the tolerance.
+
+    Differences are counted in whole cents first: in floating point 1034.64 - 1034.63 is
+    0.0100000000002, which would otherwise count as more than a 0.01 tolerance. A difference
+    equal to the tolerance is not flagged."""
+    if difference is None:
+        return False
+    return abs(round(difference, 2)) > max(0.0, tolerance) + 1e-9
+
+
 def norm_words(value: Any) -> str:
     """'Rent  Allow.' -> 'rent allow'; 'SSF (5.5%)' -> 'ssf 5 5'."""
     text = re.sub(r"[^a-z0-9]+", " ", str(value if value is not None else "").lower())
@@ -199,11 +210,11 @@ def summarize_group(row: Optional[Dict[str, Any]], group: str, definitions: Opti
     amounts = [c["value"] or 0.0 for c in components]
     component_sum = round(sum(amounts), 2)
     subtotal_columns: List[str] = []
-    if stated_total and stated_total["value"] is not None and abs(component_sum - stated_total["value"]) > MONEY_TOLERANCE:
+    if stated_total and stated_total["value"] is not None and exceeds_tolerance(component_sum - stated_total["value"]):
         # One column can be a subtotal or a repeat of others; find the one whose removal makes
         # the rest add up. Repeats usually sit further right, so look from the right.
         for comp in reversed(components):
-            if comp["value"] and abs((component_sum - comp["value"]) - stated_total["value"]) <= MONEY_TOLERANCE:
+            if comp["value"] and not exceeds_tolerance((component_sum - comp["value"]) - stated_total["value"]):
                 subtotal_columns.append(comp["column"])
                 break
     for comp in components:
@@ -217,7 +228,7 @@ def summarize_group(row: Optional[Dict[str, Any]], group: str, definitions: Opti
         "stated_total": stated_total,
         "component_sum": counted_sum,
         "total": effective_total,
-        "adds_up": None if total_value is None else abs(counted_sum - total_value) <= MONEY_TOLERANCE,
+        "adds_up": None if total_value is None else not exceeds_tolerance(counted_sum - total_value),
     }
 
 
@@ -361,7 +372,7 @@ def trace_breakdown(
                           "breakdown_total": None, "file1_total": g1["total"], "file2_total": g2["total"]}
             continue
 
-        agrees_with_file1 = g1["total"] is not None and abs(bd_total - g1["total"]) <= MONEY_TOLERANCE
+        agrees_with_file1 = g1["total"] is not None and not exceeds_tolerance(bd_total - g1["total"])
         if g1["total"] is None:
             findings.append(f"{file1_label} has no {noun} total to check the breakdown against.")
         elif agrees_with_file1:
@@ -388,11 +399,11 @@ def trace_breakdown(
                 "difference": diff,
                 "is_subtotal": subtotal,
             })
-            if abs(diff) > MONEY_TOLERANCE and not subtotal:
+            if exceeds_tolerance(diff) and not subtotal:
                 explained += diff
 
         movers = sorted(
-            (i for i in items if abs(i["difference"]) > MONEY_TOLERANCE and not i["is_subtotal"]),
+            (i for i in items if exceeds_tolerance(i["difference"]) and not i["is_subtotal"]),
             key=lambda i: -abs(i["difference"]),
         )
         gap_between_files = None
@@ -409,8 +420,8 @@ def trace_breakdown(
                     f"{name}: {_money(item['breakdown_value'])} in the breakdown vs {_money(item['file2_value'])} "
                     f"in {file2_label} ({'+' if item['difference'] > 0 else ''}{_money(item['difference'])})."
                 )
-        if gap_between_files is not None and abs(gap_between_files) > MONEY_TOLERANCE:
-            if movers and abs(round(explained, 2) - gap_between_files) <= MONEY_TOLERANCE:
+        if gap_between_files is not None and exceeds_tolerance(gap_between_files):
+            if movers and not exceeds_tolerance(round(explained, 2) - gap_between_files):
                 findings.append(
                     f"These items account for the whole {_money(abs(gap_between_files))} difference "
                     f"between the breakdown and {file2_label}'s {noun}."

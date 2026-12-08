@@ -130,6 +130,17 @@ function getComparableIssueNumber(value, allowPlainNumber = false) {
   return Number.isFinite(number) ? number : null;
 }
 
+// Default numeric tolerance: differences up to 5 pesewas are usually rounding, where each file
+// rounds its items separately before adding them up.
+const DEFAULT_TOLERANCE = 0.05;
+
+// Matches the backend: the difference is counted in whole cents (so 1034.64 - 1034.63 is 0.01,
+// not 0.0100000000002), and a difference equal to the tolerance is not flagged.
+function exceedsTolerance(difference, tolerance) {
+  const cents = Math.round(Math.abs(difference) * 100) / 100;
+  return cents > Math.max(0, tolerance) + 1e-9;
+}
+
 function hasMeaningfulIssueDifference(issue, fallbackTolerance) {
   const thresholdValue = issue?.threshold ?? issue?.source?.threshold ?? fallbackTolerance;
   const threshold = Number.isFinite(Number(thresholdValue)) ? Math.max(0, Number(thresholdValue)) : 0.0001;
@@ -145,13 +156,13 @@ function hasMeaningfulIssueDifference(issue, fallbackTolerance) {
   const oldNumber = getComparableIssueNumber(oldValue, compareAsNumber);
   const newNumber = getComparableIssueNumber(newValue, compareAsNumber);
   if (oldNumber !== null && newNumber !== null) {
-    return Number(oldNumber.toFixed(2)) !== Number(newNumber.toFixed(2));
+    return exceedsTolerance(newNumber - oldNumber, threshold);
   }
 
   const recordedDifference = issue?.difference !== null && issue?.difference !== undefined && issue?.difference !== ''
     ? parseNumericValue(issue.difference)
     : NaN;
-  if (Number.isFinite(recordedDifference)) return Math.abs(recordedDifference) > effectiveThreshold;
+  if (Number.isFinite(recordedDifference)) return exceedsTolerance(recordedDifference, effectiveThreshold);
 
   const oldText = String(oldValue ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
   const newText = String(newValue ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
@@ -1887,7 +1898,7 @@ export default function Comparison() {
     nameCol2: '',
     normalizeIds: true,
     keepDigits: 0,
-    tolerance: 0.01,
+    tolerance: DEFAULT_TOLERANCE,
   });
 
   const [auditMappings, setAuditMappings] = useState([]);
@@ -2264,7 +2275,7 @@ export default function Comparison() {
         name_col2: matchOptions.nameCol2 || null,
         normalize_ids: matchOptions.normalizeIds,
         keep_digits: 0,
-        tolerance: Number(matchOptions.tolerance) || 0.01,
+        tolerance: Number(matchOptions.tolerance) || DEFAULT_TOLERANCE,
         use_ai: false,
         column_roles: Object.keys(column_roles).length > 0 ? column_roles : null,
         file1_label: file1Label || null,
@@ -2777,7 +2788,7 @@ export default function Comparison() {
   }, [selectedFileNames]);
 
   const issuesWithDifferences = useMemo(() => {
-    const tolerance = Math.max(0.0001, Number(matchOptions.tolerance) || 0.01);
+    const tolerance = Math.max(0.0001, Number(matchOptions.tolerance) || DEFAULT_TOLERANCE);
     return (reconciliationRun?.issues || []).filter(issue => hasMeaningfulIssueDifference(issue, tolerance));
   }, [reconciliationRun, matchOptions.tolerance]);
 
@@ -3067,7 +3078,7 @@ export default function Comparison() {
             </label>
             <label className="flex items-center gap-1.5 text-sm text-slate-800">
               <span className="font-medium">Numeric tolerance</span>
-              <FieldTooltip label="Numeric tolerance" text="Differences below this amount are treated as equal and not flagged." />
+              <FieldTooltip label="Numeric tolerance" text="Differences up to and including this amount are treated as equal and not flagged." />
               <input type="number" min="0" step="0.01" value={matchOptions.tolerance}
                 onChange={e => setMatchOptions(prev => ({ ...prev, tolerance: e.target.value }))}
                 className="input w-24" />

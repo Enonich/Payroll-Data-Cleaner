@@ -99,7 +99,7 @@ class SalaryComparisonRequest(BaseModel):
     name_col2: Optional[str] = None
     normalize_ids: bool = True
     keep_digits: int = 5
-    tolerance: float = 0.01
+    tolerance: float = 0.05
 
 
 class DropBlankBasicSalaryRequest(BaseModel):
@@ -134,7 +134,7 @@ class EmployeeDataComparisonRequest(BaseModel):
     name_col2: Optional[str] = None
     normalize_ids: bool = True
     keep_digits: int = 5
-    tolerance: float = 0.01
+    tolerance: float = 0.05
     use_ai: bool = False
     # Optional user-supplied column role overrides:
     # keys are column labels, values are 'allowance' | 'deduction' | 'earning'
