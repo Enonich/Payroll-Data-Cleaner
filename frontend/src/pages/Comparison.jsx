@@ -14,7 +14,6 @@ import {
 import {
   listFiles,
   getFileColumns,
-  selectFileSheet,
   compareEmployeeData,
   dropBlankBasicSalaryRows,
   getReconciliationRun,
@@ -166,6 +165,56 @@ function hasMeaningfulIssueDifference(issue, fallbackTolerance) {
   const oldText = String(oldValue ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
   const newText = String(newValue ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
   return oldText !== newText;
+}
+
+// ─── Workbook sheets ──────────────────────────────────────────────────────────
+// One sheet of a workbook is used through its own source ID, "<file id>::<sheet number>",
+// so each audit remembers which sheet it read and two sheets of one workbook can be compared.
+const SHEET_SEPARATOR = '::';
+
+function parentFileId(sourceId) {
+  return String(sourceId || '').split(SHEET_SEPARATOR)[0];
+}
+
+function isMultiSheet(file) {
+  return (file?.sheet_names?.length || 0) > 1;
+}
+
+function sheetSourceId(file, sheetName) {
+  const index = file.sheet_names.indexOf(sheetName);
+  return `${file.id}${SHEET_SEPARATOR}${index < 0 ? 0 : index}`;
+}
+
+// The ID to use for a file: a multi-sheet workbook resolves to its default sheet.
+function defaultSourceId(file) {
+  if (!file) return '';
+  return isMultiSheet(file) ? sheetSourceId(file, file.selected_sheet || file.sheet_names[0]) : file.id;
+}
+
+function sheetNameOf(file, sourceId) {
+  const [, index] = String(sourceId || '').split(SHEET_SEPARATOR);
+  return index !== undefined ? file?.sheet_names?.[Number(index)] || null : null;
+}
+
+function sourceName(files, sourceId) {
+  if (!sourceId) return '';
+  const file = files.find(f => f.id === parentFileId(sourceId));
+  if (!file) return '';
+  const sheet = sheetNameOf(file, sourceId);
+  return sheet && isMultiSheet(file) ? `${file.filename} (${sheet})` : file.filename;
+}
+
+// <option>s for a file picker: a multi-sheet workbook is a group with one option per sheet.
+function SourceOptions({ files }) {
+  return files.map(file => (isMultiSheet(file) ? (
+    <optgroup key={file.id} label={file.filename}>
+      {file.sheet_names.map(sheet => (
+        <option key={sheet} value={sheetSourceId(file, sheet)}>{file.filename} · {sheet}</option>
+      ))}
+    </optgroup>
+  ) : (
+    <option key={file.id} value={file.id}>{file.filename}</option>
+  )));
 }
 
 function MetricCard({ title, value, subtitle, tone = 'slate' }) {
@@ -1871,8 +1920,7 @@ export default function Comparison() {
 
   useEffect(() => {
     if (file1) {
-      const name = files.find(f => f.id === file1)?.filename || '';
-      setFile1Label(name);
+      setFile1Label(sourceName(files, file1));
     } else {
       setFile1Label('');
     }
@@ -1880,8 +1928,7 @@ export default function Comparison() {
 
   useEffect(() => {
     if (file2) {
-      const name = files.find(f => f.id === file2)?.filename || '';
-      setFile2Label(name);
+      setFile2Label(sourceName(files, file2));
     } else {
       setFile2Label('');
     }
@@ -1900,6 +1947,17 @@ export default function Comparison() {
     }
     return () => { cancelled = true; };
   }, [breakdownFile]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const upgrade = id => {
+      if (!id || id.includes(SHEET_SEPARATOR)) return id;
+      const file = files.find(f => f.id === id);
+      return file ? defaultSourceId(file) : id;
+    };
+    if (upgrade(file1) !== file1) setFile1(upgrade(file1));
+    if (upgrade(file2) !== file2) setFile2(upgrade(file2));
+    if (upgrade(breakdownFile) !== breakdownFile) setBreakdownFile(upgrade(breakdownFile));
+  }, [files]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const breakdownParams = breakdownFile
     ? { breakdown_file_id: breakdownFile, ...(breakdownIdCol ? { breakdown_id_col: breakdownIdCol } : {}) }
@@ -2042,28 +2100,6 @@ export default function Comparison() {
     } catch {
       toast.error('Failed to load columns');
       return [];
-    }
-  }
-
-  async function handleComparisonSheetChange(fileId, sheetName) {
-    try {
-      await selectFileSheet(fileId, sheetName);
-      const columns = await loadFileColumns(fileId);
-      if (file1 === fileId) {
-        setFile1Columns(columns);
-        setFile1ColumnsFileId(fileId);
-        setMatchOptions(prev => ({ ...prev, idCol1: '', nameCol1: '' }));
-      }
-      if (file2 === fileId) {
-        setFile2Columns(columns);
-        setFile2ColumnsFileId(fileId);
-        setMatchOptions(prev => ({ ...prev, idCol2: '', nameCol2: '' }));
-      }
-      mappingFilePair.current = '';
-      await loadFiles();
-      toast.success(`Using sheet "${sheetName}"`);
-    } catch (error) {
-      toast.error(error.response?.data?.detail || 'Failed to select sheet');
     }
   }
 
@@ -2522,8 +2558,8 @@ export default function Comparison() {
   }
 
   const selectedFileNames = useMemo(() => ({
-    fileA: file1Label || files.find(f => f.id === file1)?.filename || 'File 1',
-    fileB: file2Label || files.find(f => f.id === file2)?.filename || 'File 2',
+    fileA: file1Label || sourceName(files, file1) || 'File 1',
+    fileB: file2Label || sourceName(files, file2) || 'File 2',
   }), [files, file1, file2, file1Label, file2Label]);
 
   function auditFileDisplayName(name) {
@@ -2820,7 +2856,7 @@ export default function Comparison() {
             {mode === 'audit' ? (AUDIT_TYPES.find(t => t.value === auditType)?.label || 'Payroll audit') : 'Column comparison'}
             {' · '}{formatNumber(activeMappings.length)} field{activeMappings.length === 1 ? '' : 's'}
             {' · '}tolerance {Number(matchOptions.tolerance) || DEFAULT_TOLERANCE}
-            {mode === 'audit' && breakdownFile && ` · breakdown: ${files.find(f => f.id === breakdownFile)?.filename || 'selected'}`}
+            {mode === 'audit' && breakdownFile && ` · breakdown: ${sourceName(files, breakdownFile) || 'selected'}`}
           </p>
           <div className="ml-auto flex items-center gap-2">
             <button type="button" onClick={() => setSetupCollapsed(false)} className="btn btn-secondary text-xs">Change setup</button>
@@ -2841,7 +2877,7 @@ export default function Comparison() {
               const setLabel = n === 1 ? setFile1Label : setFile2Label;
               const idValue = matchOptions[`idCol${n}`];
               const nameValue = matchOptions[`nameCol${n}`];
-              const meta = files.find(f => f.id === fileId);
+              const meta = files.find(f => f.id === parentFileId(fileId));
               // Column choices stay folded away unless one is needed.
               const open = showFileOptions || (fileId && columns.length > 0 && !idValue);
               return (
@@ -2856,14 +2892,12 @@ export default function Comparison() {
                   </div>
                   <select value={fileId} onChange={e => { setFile(e.target.value); mappingFilePair.current = ''; }} className="input" aria-label={`File ${n}`}>
                     <option value="">Select file…</option>
-                    {files.map(f => <option key={f.id} value={f.id}>{f.filename}</option>)}
+                    <SourceOptions files={files} />
                   </select>
-                  {meta?.sheet_names?.length > 1 && (
-                    <FormField label="Worksheet" tooltip="Choose which worksheet from this Excel workbook to compare.">
-                      <select value={meta.selected_sheet} onChange={e => handleComparisonSheetChange(fileId, e.target.value)} className="input">
-                        {meta.sheet_names.map(sheet => <option key={sheet} value={sheet}>{sheet}</option>)}
-                      </select>
-                    </FormField>
+                  {isMultiSheet(meta) && (
+                    <p className="text-[11px] text-slate-500">
+                      Sheet <span className="font-medium text-slate-700">{sheetNameOf(meta, fileId)}</span> of {meta.sheet_names.length} in this workbook. Pick another sheet from the list above.
+                    </p>
                   )}
                   {fileId && !open && (
                     <p className="text-xs text-slate-500">
@@ -2945,7 +2979,7 @@ export default function Comparison() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <select value={breakdownFile} onChange={e => setBreakdownFile(e.target.value)} className="input" aria-label="Breakdown file">
                       <option value="">No breakdown file</option>
-                      {files.filter(f => f.id !== file1 && f.id !== file2).map(f => <option key={f.id} value={f.id}>{f.filename}</option>)}
+                      <SourceOptions files={files.filter(f => isMultiSheet(f) || (f.id !== file1 && f.id !== file2))} />
                     </select>
                     {breakdownFile && (
                       <select value={breakdownIdCol} onChange={e => setBreakdownIdCol(e.target.value)} className="input" aria-label="Breakdown employee ID column">

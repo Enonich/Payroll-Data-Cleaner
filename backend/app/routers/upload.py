@@ -135,6 +135,19 @@ async def select_file_sheet(file_id: str, request: SelectSheetRequest):
         raise HTTPException(status_code=400, detail=str(error))
 
 
+@router.get("/{file_id}/sheet-source")
+async def get_sheet_source(file_id: str, sheet_name: str):
+    """ID that reads one sheet of a workbook as a file of its own, without changing the
+    workbook's selected sheet. Use it wherever a file ID is expected."""
+    if FileService.get_file_info(file_id) is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    try:
+        source_id = FileService.sheet_source_id(file_id, sheet_name)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    return FileService.get_file_info(source_id)
+
+
 @router.get("/{file_id}/preview")
 async def get_file_preview(file_id: str, rows: int = 100):
     """

@@ -26,6 +26,90 @@ class FileService:
     # touches one file would replace the catalog with just that file, losing original names.
     _catalog_loaded = False
 
+    # One sheet of a workbook can be used as a file of its own through a sheet source ID,
+    # "<file id>::<sheet number>" (Excel forbids ":" in sheet names). The workbook's own
+    # selected sheet is not involved, so a saved audit always reads the sheet it was run on,
+    # and two sheets of one workbook can be compared with each other.
+    SHEET_SEPARATOR = "::"
+    _sheet_meta: Dict[str, Dict] = {}
+
+    @classmethod
+    def sheet_source_id(cls, file_id: str, sheet_name: str) -> str:
+        """Return the source ID for one sheet of an uploaded workbook."""
+        metadata = cls._files.get(file_id)
+        if not metadata:
+            raise ValueError("File not found")
+        sheet_names = cls.get_sheet_names(file_id) or []
+        if sheet_name not in sheet_names:
+            raise ValueError(f"Sheet '{sheet_name}' not found")
+        return f"{file_id}{cls.SHEET_SEPARATOR}{sheet_names.index(sheet_name)}"
+
+    @classmethod
+    def _split_sheet_id(cls, file_id: str) -> Tuple[str, Optional[int]]:
+        parent_id, separator, index = str(file_id).partition(cls.SHEET_SEPARATOR)
+        if not separator or not index.isdigit():
+            return file_id, None
+        return parent_id, int(index)
+
+    @classmethod
+    def _sheet_source(cls, file_id: str) -> Optional[Tuple[str, Dict, str]]:
+        """(parent id, parent metadata, sheet name) for a sheet source ID, else None."""
+        parent_id, index = cls._split_sheet_id(file_id)
+        if index is None:
+            return None
+        parent = cls._files.get(parent_id)
+        if parent is None:
+            cls.get_dataframe(parent_id)  # restore the workbook's metadata from disk
+            parent = cls._files.get(parent_id)
+        if parent is None:
+            return None
+        sheet_names = cls.get_sheet_names(parent_id) or []
+        if index >= len(sheet_names):
+            return None
+        return parent_id, parent, sheet_names[index]
+
+    @classmethod
+    def _load_sheet_source(cls, file_id: str) -> Optional[pd.DataFrame]:
+        source = cls._sheet_source(file_id)
+        if source is None:
+            return None
+        parent_id, parent, sheet_name = source
+        filepath = Path(parent.get('filepath') or '')
+        try:
+            df, encoding = cls.read_file(filepath, parent.get('filename', filepath.name), sheet_name=sheet_name)
+        except Exception:
+            return None
+        cls._dataframes[file_id] = df
+        cls._sheet_meta[file_id] = cls._sheet_metadata(file_id, parent_id, parent, sheet_name, df, encoding)
+        return df
+
+    @staticmethod
+    def _sheet_metadata(file_id, parent_id, parent, sheet_name, df, encoding) -> Dict:
+        metadata = {
+            key: value for key, value in parent.items()
+            if key not in ('sheet_names', 'selected_sheet')
+        }
+        metadata.update({
+            'id': file_id,
+            'parent_id': parent_id,
+            'filename': f"{parent.get('filename', 'Workbook')} ({sheet_name})",
+            'workbook_filename': parent.get('filename'),
+            'sheet_name': sheet_name,
+            'encoding': encoding,
+            'columns': df.columns.tolist(),
+            'row_count': len(df),
+        })
+        return metadata
+
+    @classmethod
+    def _forget_sheet_sources(cls, parent_id: str, sheet_name: Optional[str] = None) -> None:
+        """Drop cached sheet sources of a workbook (only those for sheet_name, if given)."""
+        prefix = f"{parent_id}{cls.SHEET_SEPARATOR}"
+        for source_id in [key for key in list(cls._sheet_meta) + list(cls._dataframes) if str(key).startswith(prefix)]:
+            if sheet_name is None or cls._sheet_meta.get(source_id, {}).get('sheet_name') in (None, sheet_name):
+                cls._sheet_meta.pop(source_id, None)
+                cls._dataframes.pop(source_id, None)
+
     @classmethod
     def _read_catalog(cls) -> Dict[str, Dict]:
         if not cls._catalog_path.exists():
@@ -213,8 +297,13 @@ class FileService:
     
     @classmethod
     def get_file_info(cls, file_id: str) -> Optional[Dict]:
-        """Get file metadata by ID"""
-        return cls._files.get(file_id)
+        """Get file metadata by ID (an uploaded file or one sheet of a workbook)."""
+        metadata = cls._files.get(file_id)
+        if metadata is not None or cls._split_sheet_id(file_id)[1] is None:
+            return metadata
+        if file_id not in cls._sheet_meta:
+            cls._load_sheet_source(file_id)
+        return cls._sheet_meta.get(file_id)
     
     @classmethod
     def get_dataframe(cls, file_id: str) -> Optional[pd.DataFrame]:
@@ -222,6 +311,8 @@ class FileService:
         df = cls._dataframes.get(file_id)
         if df is not None:
             return df
+        if cls._split_sheet_id(file_id)[1] is not None:
+            return cls._load_sheet_source(file_id)
         return cls._try_load_from_disk(file_id)
 
     @classmethod
@@ -299,7 +390,7 @@ class FileService:
     def update_dataframe(cls, file_id: str, df: pd.DataFrame) -> bool:
         """Update a stored DataFrame and its persisted uploaded file."""
         if file_id not in cls._files:
-            return False
+            return cls._update_sheet_source(file_id, df)
         filepath = Path(cls._files[file_id].get('filepath') or '')
         if filepath.exists():
             temporary_path = filepath.with_name(f"{filepath.stem}.tmp{filepath.suffix}")
@@ -315,10 +406,38 @@ class FileService:
                 raise ValueError(f"Unsupported file extension: {filepath.suffix}")
             temporary_path.replace(filepath)
         cls._dataframes[file_id] = df
+        cls._forget_sheet_sources(file_id, cls._files[file_id].get('selected_sheet'))
         cls._files[file_id]['columns'] = df.columns.tolist()
         cls._files[file_id]['row_count'] = len(df)
         if filepath.exists():
             cls._files[file_id]['size'] = filepath.stat().st_size
+        cls._persist_catalog()
+        return True
+
+    @classmethod
+    def _update_sheet_source(cls, file_id: str, df: pd.DataFrame) -> bool:
+        """Write one sheet back into its workbook, leaving the other sheets as they were."""
+        source = cls._sheet_source(file_id)
+        if source is None:
+            return False
+        parent_id, parent, sheet_name = source
+        filepath = Path(parent.get('filepath') or '')
+        if filepath.suffix.lower() != '.xlsx':
+            raise ValueError("Only .xlsx workbooks can be changed one sheet at a time")
+        if filepath.exists():
+            temporary_path = filepath.with_name(f"{filepath.stem}.tmp{filepath.suffix}")
+            shutil.copy2(filepath, temporary_path)
+            with pd.ExcelWriter(temporary_path, engine='openpyxl', mode='a', if_sheet_exists='replace') as writer:
+                df.to_excel(writer, index=False, sheet_name=sheet_name)
+            temporary_path.replace(filepath)
+            parent['size'] = filepath.stat().st_size
+        cls._forget_sheet_sources(parent_id, sheet_name)
+        cls._dataframes[file_id] = df
+        cls._sheet_meta[file_id] = cls._sheet_metadata(file_id, parent_id, parent, sheet_name, df, 'xlsx')
+        if parent.get('selected_sheet') == sheet_name:
+            cls._dataframes[parent_id] = df
+            parent['columns'] = df.columns.tolist()
+            parent['row_count'] = len(df)
         cls._persist_catalog()
         return True
 
@@ -428,6 +547,7 @@ class FileService:
         del cls._files[file_id]
         if file_id in cls._dataframes:
             del cls._dataframes[file_id]
+        cls._forget_sheet_sources(file_id)
         cls._persist_catalog()
         
         return True
