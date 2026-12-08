@@ -443,6 +443,17 @@ async def compare_employee_data(request: EmployeeDataComparisonRequest):
                 file2_label,
                 result,
                 include_presence_issues=include_presence,
+                column_pairs=[
+                    {
+                        "file1": m.get("file1"),
+                        "file2": m.get("file2"),
+                        "label": m.get("label"),
+                        "category": m.get("category"),
+                    }
+                    for m in request.column_mappings
+                    if m.get("file1") and m.get("file2")
+                ],
+                id_columns={"file1": request.id_col1, "file2": request.id_col2},
             )
             reconciliation_payload = {
                 "id": reconciliation_run["id"],

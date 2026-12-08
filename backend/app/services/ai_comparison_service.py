@@ -103,6 +103,10 @@ Differing fields only from {file1_label} (identical fields are omitted -- they c
 Differing fields only from {file2_label} (identical fields are omitted -- they cannot explain a difference):
 {file2_json}
 
+Allowance and deduction items for the groups with flagged differences, with totals, and what a
+breakdown of {file1_label}'s items shows (when one was supplied). Prefer these findings over guesses:
+{components_json}
+
 Return ONLY valid JSON with this exact shape -- no preamble, no markdown fences:
 {{
   "explanation": "2-4 sentence plain-language summary of what changed and why, referencing specific fields and values.",
@@ -668,6 +672,30 @@ class AIComparisonService:
             "note": "The original context was too large; only bounded evidence was sent.",
         }, indent=2)
 
+    @staticmethod
+    def _component_context(bundle: Dict[str, Any]) -> Dict[str, Any]:
+        """Compact allowance/deduction comparison for the prompt: only the groups with flagged
+        differences, only items that differ or exist on one side, plus breakdown findings."""
+        context: Dict[str, Any] = {}
+        components = bundle.get("components") or {}
+        breakdown = bundle.get("breakdown") or {}
+        for group in bundle.get("issue_groups") or []:
+            data = components.get(group) or {}
+            items = [
+                {k: row.get(k) for k in ("file1_column", "file1_value", "file2_column", "file2_value", "difference")}
+                for row in data.get("rows") or []
+                if not row.get("is_subtotal")
+                and ((row.get("difference") not in (None, 0, 0.0)) or (row.get("file1_column") is None) != (row.get("file2_column") is None))
+            ]
+            context[group] = {
+                "file1_total": (data.get("file1") or {}).get("total"),
+                "file2_total": (data.get("file2") or {}).get("total"),
+                "items_that_differ_or_exist_in_one_file": items,
+            }
+            if breakdown.get("found") and breakdown.get(group):
+                context[group]["breakdown_findings"] = breakdown[group].get("findings") or []
+        return context or {"note": "No allowance or deduction differences were flagged."}
+
     @classmethod
     def investigate_employee(cls, bundle: Dict[str, Any]) -> Dict[str, Any]:
         """Ask the model to explain why a single employee's flagged fields differ
@@ -712,6 +740,7 @@ class AIComparisonService:
             issues_json=cls._bounded_prompt_json(issues, EMPLOYEE_PROMPT_SECTION_CHARS),
             file1_json=cls._bounded_prompt_json(file1_diff_rows, EMPLOYEE_PROMPT_SECTION_CHARS),
             file2_json=cls._bounded_prompt_json(file2_diff_rows, EMPLOYEE_PROMPT_SECTION_CHARS),
+            components_json=cls._bounded_prompt_json(cls._component_context(bundle), EMPLOYEE_PROMPT_SECTION_CHARS),
         )
 
         try:

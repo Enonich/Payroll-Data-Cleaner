@@ -1196,6 +1196,148 @@ function formatFileHeader(value) {
   return `${filename.slice(0, 19)}...`;
 }
 
+// Every allowance (or deduction) of one employee side by side across both files, with totals,
+// and — when a breakdown of File 1 was chosen — the breakdown amounts and what they point to.
+function ComponentComparison({ data, focusGroup, hasBreakdown }) {
+  const defaultGroup = focusGroup || data?.issue_groups?.[0] || 'allowances';
+  const [group, setGroup] = useState(defaultGroup);
+  useEffect(() => { setGroup(defaultGroup); }, [data?.employee_id, defaultGroup]);
+
+  const groups = data?.components;
+  if (!groups) return null;
+  const current = groups[group] || { rows: [], file1: {}, file2: {} };
+  const breakdown = data.breakdown;
+  const trace = breakdown?.found ? breakdown[group] : null;
+  const showBreakdown = !!trace;
+  const file1Name = data.file1_label || 'File 1';
+  const file2Name = data.file2_label || 'File 2';
+
+  // Breakdown amounts line up with File 2's columns; items with no File 2 column get their own row.
+  const breakdownByFile2 = new Map();
+  const breakdownOnly = [];
+  for (const item of trace?.items || []) {
+    if (item.file2_column) breakdownByFile2.set(item.file2_column, item);
+    else if (item.breakdown_column) breakdownOnly.push(item);
+  }
+
+  const amount = value => (value === null || value === undefined ? '—' : formatCurrency(value));
+  const diffCell = value => {
+    if (value === null || value === undefined) return <span className="text-slate-300">—</span>;
+    if (Math.abs(value) < 0.005) return <span className="text-slate-400">0.00</span>;
+    return <span className={value > 0 ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-semibold'}>{value > 0 ? '+' : ''}{formatCurrency(value)}</span>;
+  };
+  const addsUpNote = (side, name) => side?.adds_up === false && side.stated_total && (
+    <p className="text-[11px] text-amber-700">
+      {name}: the items add up to {formatCurrency(side.component_sum)}, but its {side.stated_total.column.trim()} column says {formatCurrency(side.stated_total.value)}.
+    </p>
+  );
+
+  return (
+    <div className="rounded-xl border border-slate-200 overflow-hidden">
+      <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-semibold text-slate-700">Allowances and deductions, item by item</p>
+        <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-medium">
+          {['allowances', 'deductions'].map(name => (
+            <button
+              key={name}
+              type="button"
+              onClick={() => setGroup(name)}
+              className={`px-2.5 py-1 rounded-md capitalize transition-colors ${group === name ? 'bg-slate-900 text-white' : 'text-slate-500 hover:text-slate-800'}`}
+            >
+              {name}
+              {data.issue_groups?.includes(name) && <span className={`ml-1.5 inline-block h-1.5 w-1.5 rounded-full align-middle ${group === name ? 'bg-amber-300' : 'bg-amber-500'}`} title="Has flagged differences" />}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="text-left text-[11px] text-slate-500 border-b border-slate-100">
+              <th className="px-4 py-2 font-medium">Item</th>
+              <th className="px-3 py-2 font-medium text-right">{file1Name}</th>
+              <th className="px-3 py-2 font-medium text-right">{file2Name}</th>
+              <th className="px-3 py-2 font-medium text-right">Difference</th>
+              {showBreakdown && <th className="px-4 py-2 font-medium text-right bg-violet-50/60">Breakdown</th>}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {current.rows.map((row, index) => {
+              const label = row.file1_column && row.file2_column && row.file1_column.trim() !== row.file2_column.trim()
+                ? `${row.file1_column.trim()} / ${row.file2_column.trim()}`
+                : (row.file1_column || row.file2_column || '').trim();
+              const bd = row.file2_column ? breakdownByFile2.get(row.file2_column) : null;
+              const bdDiffers = bd && Math.abs(bd.difference) > 0.005 && !bd.is_subtotal;
+              return (
+                <tr key={index} className={row.is_subtotal ? 'text-slate-400' : ''}>
+                  <td className="px-4 py-1.5">
+                    {label}
+                    {row.is_subtotal && <span className="ml-1.5 text-[10px]" title="Equals other items added together, so it is not counted in the total">(repeats other items, not counted)</span>}
+                  </td>
+                  <td className="px-3 py-1.5 text-right font-mono tabular-nums">{row.file1_column ? amount(row.file1_value) : <span className="text-slate-300">no column</span>}</td>
+                  <td className="px-3 py-1.5 text-right font-mono tabular-nums">{row.file2_column ? amount(row.file2_value) : <span className="text-slate-300">no column</span>}</td>
+                  <td className="px-3 py-1.5 text-right font-mono tabular-nums">{diffCell(row.difference)}</td>
+                  {showBreakdown && (
+                    <td className={`px-4 py-1.5 text-right font-mono tabular-nums bg-violet-50/40 ${bdDiffers ? 'text-violet-800 font-semibold' : ''}`}>
+                      {bd ? amount(bd.breakdown_value) : <span className="text-slate-300">—</span>}
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+            {breakdownOnly.map((item, index) => (
+              <tr key={`bd-${index}`}>
+                <td className="px-4 py-1.5">{item.breakdown_column} <span className="text-[10px] text-violet-700">(only in breakdown)</span></td>
+                <td className="px-3 py-1.5 text-right text-slate-300">—</td>
+                <td className="px-3 py-1.5 text-right text-slate-300">no column</td>
+                <td className="px-3 py-1.5 text-right text-slate-300">—</td>
+                <td className="px-4 py-1.5 text-right font-mono tabular-nums bg-violet-50/40 text-violet-800 font-semibold">{amount(item.breakdown_value)}</td>
+              </tr>
+            ))}
+            {current.rows.length === 0 && breakdownOnly.length === 0 && (
+              <tr><td colSpan={showBreakdown ? 5 : 4} className="px-4 py-4 text-center text-slate-400">No {group} columns found for this employee.</td></tr>
+            )}
+          </tbody>
+          <tfoot>
+            <tr className="border-t border-slate-200 bg-slate-50 font-semibold text-slate-800">
+              <td className="px-4 py-2">Total</td>
+              <td className="px-3 py-2 text-right font-mono tabular-nums">{amount(current.file1?.total)}</td>
+              <td className="px-3 py-2 text-right font-mono tabular-nums">{amount(current.file2?.total)}</td>
+              <td className="px-3 py-2 text-right font-mono tabular-nums">{diffCell(current.total_difference)}</td>
+              {showBreakdown && <td className="px-4 py-2 text-right font-mono tabular-nums bg-violet-50/60">{amount(trace.breakdown_total)}</td>}
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
+      <div className="px-4 py-3 space-y-2 border-t border-slate-100">
+        {addsUpNote(current.file1, file1Name)}
+        {addsUpNote(current.file2, file2Name)}
+        {hasBreakdown && breakdown && !breakdown.found && (
+          <p className="text-[11px] text-slate-500">Breakdown: {breakdown.error || 'no row for this employee.'}</p>
+        )}
+        {trace && (
+          <div className="rounded-lg bg-violet-50 border border-violet-100 px-3 py-2.5">
+            <p className="text-[11px] font-semibold text-violet-900 mb-1">Where the difference is, according to the breakdown</p>
+            <ul className="space-y-1 text-[11px] text-violet-950 list-disc pl-4">
+              {trace.findings.map((finding, index) => <li key={index}>{finding}</li>)}
+            </ul>
+            {breakdown.duplicate_rows > 0 && (
+              <p className="text-[10px] text-violet-700 mt-1.5">The breakdown has {breakdown.duplicate_rows + 1} rows for this employee; the first one was used.</p>
+            )}
+          </div>
+        )}
+        {!hasBreakdown && data.issue_groups?.includes(group) && (
+          <p className="text-[11px] text-slate-500">
+            To trace this further, choose an allowance &amp; deduction breakdown for {file1Name} in the audit setup and open the investigation again.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function EmployeeInvestigationModal({
   employeeIds,
   activeId,
@@ -1209,6 +1351,8 @@ function EmployeeInvestigationModal({
   onInvestigateAll,
   onExportDifferences,
   exportingDifferences,
+  focusGroup,
+  hasBreakdown,
 }) {
   const [selectedDifferenceName, setSelectedDifferenceName] = useState('');
   const data = bundles?.[activeId];
@@ -1424,8 +1568,16 @@ function EmployeeInvestigationModal({
                 </div>
               )}
 
-              {/* Side-by-side rows (all matching rows from each file) */}
-              <div className="order-2 grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="order-2">
+                <ComponentComparison data={data} focusGroup={focusGroup} hasBreakdown={hasBreakdown} />
+              </div>
+
+              {/* Side-by-side rows (all matching rows from each file), tucked away: the comparison above is usually enough */}
+              <details className="order-2 group">
+                <summary className="text-xs font-medium text-slate-600 cursor-pointer select-none hover:text-slate-900">
+                  Every column for this employee in both files
+                </summary>
+              <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-3">
                   {(data.file1_rows?.length ? data.file1_rows : [null]).map((row, idx) => (
                     <EmployeeRowTable key={idx} label={`${data.file1_label || 'File 1'}${data.file1_rows?.length > 1 ? ` (row ${idx + 1})` : ''}`} row={row} />
@@ -1437,6 +1589,7 @@ function EmployeeInvestigationModal({
                   ))}
                 </div>
               </div>
+              </details>
 
               {/* AI investigation */}
               <div className="order-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
@@ -1706,6 +1859,11 @@ export default function Comparison() {
   const [reconPageSize, setReconPageSize] = useState(50);
   const [loadingBulk, setLoadingBulk] = useState(false);
   const [runningNameAudit, setRunningNameAudit] = useState(false);
+  // Optional breakdown of File 1's allowances and deductions (one row per employee), used by
+  // the investigation to trace where a total differs.
+  const [breakdownFile, setBreakdownFile] = useState('');
+  const [breakdownColumns, setBreakdownColumns] = useState([]);
+  const [breakdownIdCol, setBreakdownIdCol] = useState('');
   const [decisionRequest, setDecisionRequest] = useState(null); // { action, issueIds, issue?, count, alreadyInStatus }
   const [reviewerName, setReviewerName] = useState(() => {
     try { return window.localStorage.getItem(REVIEWER_STORAGE_KEY) || ''; } catch { return ''; }
@@ -1829,6 +1987,24 @@ export default function Comparison() {
       setFile2Label('');
     }
   }, [file2, files]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setBreakdownColumns([]);
+    setBreakdownIdCol('');
+    if (breakdownFile) {
+      loadFileColumns(breakdownFile).then(columns => {
+        if (cancelled) return;
+        setBreakdownColumns(columns);
+        setBreakdownIdCol(inferIdColumn(columns) || '');
+      });
+    }
+    return () => { cancelled = true; };
+  }, [breakdownFile]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const breakdownParams = breakdownFile
+    ? { breakdown_file_id: breakdownFile, ...(breakdownIdCol ? { breakdown_id_col: breakdownIdCol } : {}) }
+    : undefined;
 
   useEffect(() => {
     if (file1Columns.length === 0) return;
@@ -2316,7 +2492,7 @@ export default function Comparison() {
       const controller = new AbortController();
       investigateControllersRef.current.set(`bundle:${employeeId}`, controller);
       try {
-        const bundle = await getEmployeeBundle(runId, employeeId, { signal: controller.signal });
+        const bundle = await getEmployeeBundle(runId, employeeId, { signal: controller.signal, params: breakdownParams });
         return [employeeId, bundle];
       } catch (error) {
         if (isRequestCancelled(error)) return [employeeId, null];
@@ -2361,7 +2537,7 @@ export default function Comparison() {
     investigateControllersRef.current.set(`investigate:${employeeId}`, controller);
     setInvestigatingIds(prev => new Set(prev).add(employeeId));
     try {
-      const bundle = await investigateEmployee(runId, employeeId, { signal: controller.signal });
+      const bundle = await investigateEmployee(runId, employeeId, { signal: controller.signal, params: breakdownParams });
       setInvestigateBundles(prev => ({ ...prev, [employeeId]: bundle }));
     } catch (error) {
       if (!isRequestCancelled(error)) {
@@ -2897,6 +3073,34 @@ export default function Comparison() {
                 className="input w-24" />
             </label>
           </div>
+
+          {mode === 'audit' && (
+            <div className="rounded-xl border border-dashed border-slate-300 p-4 space-y-3">
+              <div>
+                <p className="text-xs font-semibold text-slate-800">Allowance &amp; deduction breakdown for File 1 <span className="font-normal text-slate-500">(optional)</span></p>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  A file with one row per employee and a column for each allowance and deduction. When you investigate an
+                  employee, it is checked against {selectedFileNames.fileA || 'File 1'}'s totals and compared item by item with {selectedFileNames.fileB || 'File 2'} to show where the difference is.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <FormField label="Breakdown file" tooltip="Upload it on the Upload page first.">
+                  <select value={breakdownFile} onChange={e => setBreakdownFile(e.target.value)} className="input">
+                    <option value="">No breakdown file</option>
+                    {files.filter(f => f.id !== file1 && f.id !== file2).map(f => <option key={f.id} value={f.id}>{f.filename}</option>)}
+                  </select>
+                </FormField>
+                {breakdownFile && (
+                  <FormField label="Employee ID column" tooltip="Holds the same IDs as File 1.">
+                    <select value={breakdownIdCol} onChange={e => setBreakdownIdCol(e.target.value)} className="input">
+                      <option value="">Detect automatically</option>
+                      {breakdownColumns.map(col => <option key={col} value={col}>{col}</option>)}
+                    </select>
+                  </FormField>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* ── Payroll Audit mode config ────────────────────────────────────── */}
@@ -3655,6 +3859,8 @@ export default function Comparison() {
           onInvestigateAll={handleRunInvestigationAll}
           onExportDifferences={handleExportInvestigatedDifferences}
           exportingDifferences={exportingInvestigatedDifferences}
+          focusGroup={reconTypeFilter === 'allowance_change' ? 'allowances' : (reconTypeFilter === 'group:deductions' || DEDUCTION_TYPES.includes(reconTypeFilter)) ? 'deductions' : null}
+          hasBreakdown={!!breakdownFile}
         />
       )}
       {decisionRequest && (

@@ -139,26 +139,36 @@ async def get_reconciliation_report(run_id: str):
 
 
 @router.get("/{run_id}/employee/{employee_id}")
-def get_employee_bundle(run_id: str, employee_id: str):
+def get_employee_bundle(
+    run_id: str,
+    employee_id: str,
+    breakdown_file_id: Optional[str] = None,
+    breakdown_id_col: Optional[str] = None,
+):
     """Pull an employee's full row(s) from both source files plus their flagged issues.
 
     A plain (non-async) def so FastAPI runs it in its threadpool -- keeps the event loop
     free while other employees' requests are in flight."""
     try:
-        return ReconciliationService.get_employee_bundle(run_id, employee_id)
+        return ReconciliationService.get_employee_bundle(run_id, employee_id, breakdown_file_id, breakdown_id_col)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
 
 @router.post("/{run_id}/employee/{employee_id}/investigate")
-def investigate_employee(run_id: str, employee_id: str):
+def investigate_employee(
+    run_id: str,
+    employee_id: str,
+    breakdown_file_id: Optional[str] = None,
+    breakdown_id_col: Optional[str] = None,
+):
     """Fetch the employee's full data and ask the AI to explain their flagged differences.
 
     A plain (non-async) def so this blocking LLM call runs in FastAPI's threadpool instead
     of the event loop -- otherwise a bulk investigation of several employees would run one
     at a time, appearing to only investigate whichever request happened to go first."""
     try:
-        bundle = ReconciliationService.get_employee_bundle(run_id, employee_id)
+        bundle = ReconciliationService.get_employee_bundle(run_id, employee_id, breakdown_file_id, breakdown_id_col)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 

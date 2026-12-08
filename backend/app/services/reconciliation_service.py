@@ -14,7 +14,7 @@ import pandas as pd
 
 from app.services.db_service import DBService
 from app.services.file_service import FileService
-from app.services.payroll_components import issue_type_for_field
+from app.services.payroll_components import compare_groups, definitions_lookup, issue_type_for_field, trace_breakdown
 
 
 VALID_ISSUE_STATUSES = {"open", "approved", "rejected", "ignored"}
@@ -24,6 +24,12 @@ RECENT_AUDIT_LIMIT = 50
 DEFAULT_ACTOR = "Payroll Officer"
 MAX_ACTOR_LENGTH = 80
 MAX_NOTE_LENGTH = 1000
+ISSUE_TYPE_GROUP = {
+    "allowance_change": "allowances",
+    "statutory_deduction_change": "deductions",
+    "non_statutory_deduction_change": "deductions",
+    "deduction_change": "deductions",
+}
 FIELD_ISSUE_TYPES = {
     "field_mismatch", "rank_change", "branch_change", "basic_salary_change", "annual_salary_change",
     "take_home_change", "statutory_deduction_change", "non_statutory_deduction_change",
@@ -372,6 +378,8 @@ class ReconciliationService:
         file2_label: str,
         result: Dict[str, Any],
         include_presence_issues: bool = True,
+        column_pairs: Optional[List[Dict[str, Any]]] = None,
+        id_columns: Optional[Dict[str, Optional[str]]] = None,
     ) -> Dict[str, Any]:
         run_id = str(uuid.uuid4())
         now = cls._now()
@@ -393,6 +401,10 @@ class ReconciliationService:
             "employees_with_differences": result["employees_with_differences"],
             "field_differences": result["field_differences"],
             "carried_forward_decisions": carried,
+            # Kept so an investigation can line up every allowance/deduction column, not only
+            # the ones that differed, and find employees by the ID columns the audit used.
+            "column_pairs": column_pairs or [],
+            "id_columns": id_columns or {},
         }
 
         DBService.execute(
@@ -550,8 +562,17 @@ class ReconciliationService:
         return DBService.fetch_all(query, params)
 
     @classmethod
-    def get_employee_bundle(cls, run_id: str, employee_id: str) -> Dict[str, Any]:
-        """Pull an employee's full row(s) from both source files plus their flagged issues."""
+    def get_employee_bundle(
+        cls,
+        run_id: str,
+        employee_id: str,
+        breakdown_file_id: Optional[str] = None,
+        breakdown_id_col: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Pull an employee's full row(s) from both source files plus their flagged issues.
+
+        Also lines up every allowance and deduction component across the two files, and, when
+        a breakdown file for File 1 is given, traces where the difference most likely is."""
         run = cls.get_run(run_id)
         target = str(employee_id).strip().lower()
 
@@ -570,8 +591,9 @@ class ReconciliationService:
 
         df1 = FileService.get_dataframe(run["source_file1_id"])
         df2 = FileService.get_dataframe(run["source_file2_id"])
-        id_col1 = cls._find_id_column(df1)
-        id_col2 = cls._find_id_column(df2)
+        id_columns = run.get("summary", {}).get("id_columns") or {}
+        id_col1 = cls._employee_id_column(df1, id_columns.get("file1"), file1_targets)
+        id_col2 = cls._employee_id_column(df2, id_columns.get("file2"), file2_targets)
 
         def _rows_for(df: Optional[pd.DataFrame], id_col: Optional[str], targets: set) -> List[Dict[str, Any]]:
             if df is None or id_col is None:
@@ -611,7 +633,20 @@ class ReconciliationService:
                 file1_diff_columns.add(issue["field"])
                 file2_diff_columns.add(issue["field"])
 
-        return {
+        definitions = definitions_lookup()
+        known_pairs = [
+            (pair.get("file1"), pair.get("file2"))
+            for pair in run.get("summary", {}).get("column_pairs") or []
+            if pair.get("file1") and pair.get("file2")
+        ] or [
+            ((issue.get("source") or {}).get("file1_column"), (issue.get("source") or {}).get("file2_column"))
+            for issue in issues
+            if (issue.get("source") or {}).get("file1_column") and (issue.get("source") or {}).get("file2_column")
+        ]
+        file1_row = file1_rows[0] if file1_rows else None
+        file2_row = file2_rows[0] if file2_rows else None
+
+        bundle = {
             "run_id": run_id,
             "employee_id": employee_id,
             "employee_name": employee_name,
@@ -622,7 +657,69 @@ class ReconciliationService:
             "file1_diff_columns": sorted(file1_diff_columns),
             "file2_diff_columns": sorted(file2_diff_columns),
             "issues": issues,
+            "components": compare_groups(file1_row, file2_row, known_pairs, definitions),
+            "issue_groups": sorted({
+                group for group in (ISSUE_TYPE_GROUP.get(issue.get("issue_type")) for issue in issues) if group
+            }),
         }
+        if breakdown_file_id:
+            bundle["breakdown"] = cls._trace_employee_breakdown(
+                breakdown_file_id, breakdown_id_col, file1_targets, file1_row, file2_row,
+                run["file1_label"], run["file2_label"], definitions,
+            )
+        return bundle
+
+    @classmethod
+    def _employee_id_column(cls, df: Optional[pd.DataFrame], stored: Optional[str], targets: set) -> Optional[str]:
+        """The ID column the audit used; for older runs that did not store it, the column that
+        actually contains this employee's ID, then the usual name-based guess."""
+        if df is None:
+            return None
+        if stored in df.columns:
+            return stored
+        keys = {cls._id_key(t) for t in targets if t}
+        best, best_hits = None, 0
+        for column in df.columns:
+            hits = int(df[column].map(cls._id_key).isin(keys).sum())
+            if 0 < hits and (best is None or hits < best_hits):
+                # Fewest hits wins: an ID column holds this employee once, a shared code many times.
+                best, best_hits = column, hits
+        return best if best is not None else cls._find_id_column(df)
+
+    @staticmethod
+    def _id_key(value: Any) -> str:
+        """Comparable employee ID: trimmed, lower case, and 30007.0 read as 30007."""
+        text = str(value if value is not None else "").strip().lower()
+        return text[:-2] if re.fullmatch(r"\d+\.0", text) else text
+
+    @classmethod
+    def _trace_employee_breakdown(
+        cls,
+        breakdown_file_id: str,
+        breakdown_id_col: Optional[str],
+        file1_targets: set,
+        file1_row: Optional[Dict[str, Any]],
+        file2_row: Optional[Dict[str, Any]],
+        file1_label: str,
+        file2_label: str,
+        definitions: Dict[str, str],
+    ) -> Dict[str, Any]:
+        df = FileService.get_dataframe(breakdown_file_id)
+        if df is None:
+            return {"found": False, "error": "The breakdown file could not be loaded."}
+        id_col = breakdown_id_col if breakdown_id_col in df.columns else cls._find_id_column(df)
+        if id_col is None:
+            return {"found": False, "error": "No employee ID column was found in the breakdown file."}
+        targets = {cls._id_key(t) for t in file1_targets}
+        matches = df[df[id_col].map(cls._id_key).isin(targets)]
+        if matches.empty:
+            return {"found": False, "id_column": str(id_col), "error": "This employee is not in the breakdown file."}
+        breakdown_row = cls._json_safe_row(matches.iloc[0].to_dict())
+        trace = trace_breakdown(breakdown_row, file1_row, file2_row, file1_label, file2_label, definitions)
+        trace["id_column"] = str(id_col)
+        trace["row"] = breakdown_row
+        trace["duplicate_rows"] = int(len(matches) - 1)
+        return trace
 
     @staticmethod
     def _clean_decision_input(action: str, actor: Optional[str], note: Optional[str]) -> tuple:

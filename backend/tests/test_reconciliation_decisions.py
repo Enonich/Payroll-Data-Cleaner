@@ -166,3 +166,46 @@ def test_blank_reviewer_falls_back_to_default_name():
     run = _run(BASE)
     after = ReconciliationService.apply_issue_action(run["id"], _issue(run, "E1", "Basic Salary")["id"], "approve", "", None)
     assert _issue(after, "E1", "Basic Salary")["decided_by"] == "Payroll Officer"
+
+
+def test_employee_bundle_compares_components_and_traces_a_breakdown(monkeypatch):
+    from app.services.file_service import FileService
+
+    frames = {
+        "f1": pd.DataFrame([{"Staff ID": "E1", "Name": "Ama", "Taxable Allow.": 1500, "Loan": 100, "Total Deductions": 100}]),
+        "f2": pd.DataFrame([{"Staff No.": 1, "Code": "E1", "Rent Allow.": 1000, "Fuel": 300, "Total Allowance": 1300, "Total Ded.": 0}]),
+        "bd": pd.DataFrame([{"Employee Code": "E1", "Rent Allowance": 1000, "Fuel": 500, "Staff Loan": 100}]),
+    }
+    monkeypatch.setattr(FileService, "get_dataframe", staticmethod(lambda file_id: frames.get(file_id)))
+    run = ReconciliationService.create_run_from_employee_data_result(
+        "f1", "f2", "EBITS.xlsx", "MAY.xlsx",
+        _result([("E1", "Taxable Allowance", 1500.0, 1300.0)]),
+        include_presence_issues=False,
+        id_columns={"file1": "Staff ID", "file2": "Code"},
+    )
+
+    bundle = ReconciliationService.get_employee_bundle(run["id"], "E1", "bd", "Employee Code")
+
+    assert len(bundle["file1_rows"]) == 1 and len(bundle["file2_rows"]) == 1
+    allowances = bundle["components"]["allowances"]
+    assert allowances["file1"]["total"] == 1500 and allowances["file2"]["total"] == 1300
+    trace = bundle["breakdown"]["allowances"]
+    assert trace["agrees_with_file1"] is True
+    assert any(f.startswith("Fuel: 500.00 in the breakdown vs 300.00 in MAY.xlsx") for f in trace["findings"])
+    assert bundle["breakdown"]["id_column"] == "Employee Code"
+
+
+def test_breakdown_reports_an_employee_it_does_not_contain(monkeypatch):
+    from app.services.file_service import FileService
+
+    frames = {
+        "f1": pd.DataFrame([{"Staff ID": "E1", "Taxable Allow.": 1500}]),
+        "f2": pd.DataFrame([{"Staff ID": "E1", "Total Allowance": 1300}]),
+        "bd": pd.DataFrame([{"Staff ID": "E9", "Fuel": 500}]),
+    }
+    monkeypatch.setattr(FileService, "get_dataframe", staticmethod(lambda file_id: frames.get(file_id)))
+    run = ReconciliationService.create_run_from_employee_data_result(
+        "f1", "f2", "A", "B", _result([("E1", "Taxable Allowance", 1500.0, 1300.0)]), include_presence_issues=False,
+    )
+    breakdown = ReconciliationService.get_employee_bundle(run["id"], "E1", "bd")["breakdown"]
+    assert breakdown["found"] is False and "not in the breakdown" in breakdown["error"]
