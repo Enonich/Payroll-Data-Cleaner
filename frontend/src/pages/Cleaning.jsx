@@ -532,13 +532,13 @@ export default function Cleaning() {
   };
 
   return (
-    <div className="flex gap-0 -mt-5 -mx-5" style={{ minHeight: 'calc(100vh - 2.75rem)' }}>
+    <div className="flex gap-0 -mt-5 -mx-5" style={{ minHeight: 'calc(100vh - var(--app-header-height, 0px))' }}>
       {/* ── Sheet area ── */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top command bar - fixed to viewport width, independent of sheet/table width */}
         <div
-          className="sticky top-0 z-30 w-full max-w-full shrink-0 border-b shadow-sm"
-          style={{ backgroundColor: 'var(--color-card)', borderColor: 'var(--color-border)' }}
+          className="sticky z-30 w-full max-w-full shrink-0 border-b shadow-sm"
+          style={{ top: 'var(--app-header-height, 0px)', backgroundColor: 'var(--color-card)', borderColor: 'var(--color-border)' }}
         >
           <div className="w-full max-w-full overflow-x-auto">
             <div className="min-w-0 px-4 py-2 flex items-center gap-2">
@@ -709,9 +709,12 @@ export default function Cleaning() {
                             onDragStart={() => handleDragStart(col)}
                             onDragOver={(e) => handleDragOver(e, col)}
                             onDragEnd={handleDragEnd}
-                            style={{ opacity: dragTarget === col && dragFrom && dragFrom !== col ? 0.55 : 1 }}
                             onContextMenu={(e) => handleColumnContextMenu(col, e)}
-                            style={{ minWidth: '140px', maxWidth: '300px' }}>
+                            style={{
+                              minWidth: '140px',
+                              maxWidth: '300px',
+                              opacity: dragTarget === col && dragFrom && dragFrom !== col ? 0.55 : 1,
+                            }}>
                           <div className="flex items-center gap-1.5">
                             <GripVertical className="h-2.5 w-2.5 text-slate-300 flex-shrink-0 cursor-grab" />
                             <span className="truncate flex-1 text-[11px] text-slate-700 font-medium">{col}</span>
@@ -790,8 +793,13 @@ export default function Cleaning() {
 
       {/* ── Side panel ── */}
       {showPanel && (
-        <div className="sticky top-0 self-start w-72 shrink-0 border-l overflow-y-auto"
-             style={{ backgroundColor: 'var(--color-card)', borderColor: 'var(--color-border)', maxHeight: '100vh' }}>
+        <div className="sticky self-start w-72 shrink-0 border-l overflow-y-auto"
+             style={{
+               top: 'var(--app-header-height, 0px)',
+               backgroundColor: 'var(--color-card)',
+               borderColor: 'var(--color-border)',
+               maxHeight: 'calc(100vh - var(--app-header-height, 0px))',
+             }}>
           {/* Tabs */}
           <div className="flex border-b" style={{ borderColor: 'var(--color-border)' }}>
             {[
