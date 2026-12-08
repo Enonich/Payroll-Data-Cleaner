@@ -3,9 +3,11 @@ Comparison service - handles payroll file comparisons
 Extracted and generalized from the payroll comparison notebooks
 """
 import math
+import unicodedata
 from typing import Dict, List, Optional, Tuple, Any
 import pandas as pd
 import numpy as np
+from rapidfuzz import fuzz as rapidfuzz_fuzz, process as rapidfuzz_process
 from app.services.cleaning_service import DataCleaningService
 from app.services.column_definition_service import get_catalog
 
@@ -334,14 +336,27 @@ class ComparisonService:
             return None, False
         return number, has_amount_format
 
+    # Titles and suffixes that are not part of a person's name.
+    _NAME_TITLES = {
+        'MR', 'MRS', 'MS', 'MISS', 'DR', 'PROF', 'REV', 'HON', 'SIR', 'MADAM', 'ESQ',
+        'JNR', 'JR', 'SNR', 'SR',
+    }
+
+    @staticmethod
+    def _name_token_list(value: Any) -> List[str]:
+        """Name words in written order: upper-cased, accents and titles removed.
+        Apostrophes join ("O'Neil" -> ONEIL); other punctuation and hyphens split."""
+        if value is None or (not isinstance(value, str) and pd.isna(value)):
+            return []
+        text = unicodedata.normalize('NFKD', str(value))
+        text = ''.join(ch for ch in text if not unicodedata.combining(ch)).upper()
+        text = text.replace("'", '').replace('’', '').replace('`', '')
+        cleaned = ''.join(ch if ch.isalnum() else ' ' for ch in text)
+        return [t for t in cleaned.split() if t and t not in ComparisonService._NAME_TITLES]
+
     @staticmethod
     def _name_tokens(value: Any) -> set:
-        if pd.isna(value):
-            return set()
-        text = str(value).upper()
-        cleaned = ''.join(ch if ch.isalnum() else ' ' for ch in text)
-        ignored = {'MR', 'MRS', 'MS', 'DR', 'PROF'}
-        return {token for token in cleaned.split() if token and token not in ignored}
+        return set(ComparisonService._name_token_list(value))
 
     @staticmethod
     def _names_differ(value1: Any, value2: Any) -> bool:
@@ -360,6 +375,146 @@ class ComparisonService:
         """Build an order-independent key for a conservative name fallback match."""
         return ' '.join(sorted(ComparisonService._name_tokens(value)))
 
+    # Fuzzy name linking thresholds (0-100).
+    NAME_LINK_THRESHOLD = 88       # auto-link at or above this score
+    NAME_SUGGEST_THRESHOLD = 70    # below the link threshold but worth a reviewer's look
+    NAME_LINK_MARGIN = 5           # best candidate must beat the runner-up by this much
+    NAME_ONE_WORD_CAP = 75.0       # ceiling for a one-word name against a longer one
+    NAME_IDENTITY_AGREE_BONUS = 15     # same account / SSNIT / Ghana Card number
+    NAME_IDENTITY_CONFLICT_PENALTY = 30  # those numbers present on both sides but different
+    _TOKEN_MATCH = 0.8             # a name word counts as matched at this similarity
+
+    # Columns that identify a person besides the staff ID, grouped by meaning.
+    _IDENTITY_COLUMN_KEYWORDS = (
+        ('Account number', ('account', 'acct', 'acc')),
+        ('SSNIT number', ('ssnit', 'ssf', 'social')),
+        ('Ghana Card number', ('ghana', 'nia', 'national', 'card')),
+        ('TIN', ('tin',)),
+    )
+
+    @staticmethod
+    def _identity_value(value: Any) -> str:
+        """Normalize an account/SSNIT/card number: letters and digits only, leading zeros
+        dropped (spreadsheets often lose them in one file but not the other)."""
+        if value is None or (not isinstance(value, str) and pd.isna(value)):
+            return ''
+        text = DataCleaningService.normalize_staff_id(value)
+        return ''.join(ch for ch in text.upper() if ch.isalnum()).lstrip('0')
+
+    @classmethod
+    def _looks_like_identifier(cls, series: pd.Series) -> bool:
+        """Mostly unique, mostly-digit codes of 6+ characters (not amounts or bank names)."""
+        values = [cls._identity_value(v) for v in series.tolist()]
+        values = [v for v in values if v]
+        if len(values) < 2:
+            return False
+        id_like = [v for v in values if len(v) >= 6 and sum(ch.isdigit() for ch in v) / len(v) >= 0.5]
+        return len(id_like) / len(values) >= 0.8 and len(set(values)) / len(values) >= 0.9
+
+    @classmethod
+    def _identity_column_pairs(
+        cls, df1: pd.DataFrame, df2: pd.DataFrame, exclude1: set, exclude2: set,
+    ) -> List[Tuple[str, str, str]]:
+        """Pairs (meaning, file1 column, file2 column) of identity columns present in both files."""
+        def words(column: Any) -> set:
+            return set(''.join(ch if ch.isalnum() else ' ' for ch in str(column).lower()).split())
+
+        def find(df: pd.DataFrame, keywords: Tuple[str, ...], exclude: set) -> Optional[str]:
+            for column in df.columns:
+                if column in exclude or not (words(column) & set(keywords)):
+                    continue
+                if cls._looks_like_identifier(df[column]):
+                    return column
+            return None
+
+        pairs = []
+        for meaning, keywords in cls._IDENTITY_COLUMN_KEYWORDS:
+            column1 = find(df1, keywords, exclude1)
+            column2 = find(df2, keywords, exclude2)
+            if column1 is not None and column2 is not None:
+                pairs.append((meaning, column1, column2))
+        return pairs
+
+    @staticmethod
+    def _name_word_similarity(a: str, b: str) -> float:
+        """Similarity of two name words, 0-1. An initial matches the word it abbreviates."""
+        if a == b:
+            return 1.0
+        if len(a) == 1 or len(b) == 1:
+            return 0.9 if a[0] == b[0] else 0.0
+        return rapidfuzz_fuzz.ratio(a, b) / 100.0
+
+    @classmethod
+    def _name_similarity(cls, name1: Any, name2: Any) -> Tuple[float, str]:
+        """Score how likely two names belong to the same person (0-100), with a short reason.
+
+        Tolerates word order, typos ("Rosemery"/"Rosemary"), initials ("K. Mensah"),
+        an extra middle name, and split or joined words ("Abdul Rahman"/"Abdulrahman").
+        Needs at least two matching words (or one, for single-word names), at least one of
+        them a full word, so a shared surname alone ("Kofi Mensah"/"Ama Mensah") never links.
+        """
+        tokens1 = cls._name_token_list(name1)
+        tokens2 = cls._name_token_list(name2)
+        if not tokens1 or not tokens2:
+            return 0.0, ''
+        if sorted(set(tokens1)) == sorted(set(tokens2)):
+            return 100.0, 'same name words'
+
+        # Split or joined words: compare the names with spaces removed.
+        joined = max(
+            rapidfuzz_fuzz.ratio(''.join(tokens1), ''.join(tokens2)),
+            rapidfuzz_fuzz.ratio(''.join(sorted(tokens1)), ''.join(sorted(tokens2))),
+        )
+
+        shorter, longer = (tokens1, tokens2) if len(tokens1) <= len(tokens2) else (tokens2, tokens1)
+        pairs = sorted(
+            (
+                (cls._name_word_similarity(a, b), i, j)
+                for i, a in enumerate(shorter)
+                for j, b in enumerate(longer)
+            ),
+            reverse=True,
+        )
+        used_short, used_long, aligned = set(), set(), []
+        for similarity, i, j in pairs:
+            if i in used_short or j in used_long:
+                continue
+            used_short.add(i)
+            used_long.add(j)
+            aligned.append((similarity, shorter[i], longer[j]))
+
+        strong = [(s, a, b) for s, a, b in aligned if s >= cls._TOKEN_MATCH]
+        full_word_strong = [1 for s, a, b in strong if len(a) > 1 and len(b) > 1]
+        enough_words = len(strong) >= min(2, len(shorter)) and bool(full_word_strong)
+
+        aligned_score = 0.0
+        if enough_words:
+            # Squared, so a spelling difference costs more than it would linearly:
+            # "Kojo Annan"/"Kojo Anane" lands below the link threshold unless corroborated.
+            mean = sum(s * s for s, _, _ in aligned) / len(shorter)
+            extra_words = len(longer) - len(shorter)
+            aligned_score = max(0.0, mean * 100 - 3 * extra_words)
+
+        # Only a different word count can mean words were split or joined.
+        if len(tokens1) != len(tokens2) and joined >= 92 and joined > aligned_score:
+            return round(float(joined), 1), 'same letters with words split or joined differently'
+        if not enough_words:
+            return 0.0, ''
+        if len(shorter) == 1 and len(longer) > 1:
+            # A one-word name ("Mensah") cannot tell people sharing it apart.
+            return min(round(aligned_score, 1), cls.NAME_ONE_WORD_CAP), 'only one name word to compare'
+
+        notes = []
+        if any(len(a) == 1 or len(b) == 1 for s, a, b in strong):
+            notes.append('initial')
+        if any(s < 1.0 and len(a) > 1 and len(b) > 1 for s, a, b in strong):
+            notes.append('spelling difference')
+        if len(longer) > len(shorter):
+            notes.append('extra name word')
+        if tokens1 != tokens2 and sorted(tokens1) == sorted(tokens2):
+            notes.append('different word order')
+        return round(aligned_score, 1), ', '.join(notes) or 'similar name'
+
     @classmethod
     def _match_unmatched_ids_by_name(
         cls,
@@ -368,29 +523,154 @@ class ComparisonService:
         merge_col: str,
         name_col1: Optional[str],
         name_col2: Optional[str],
-    ) -> List[str]:
-        """Link changed IDs only when a normalized name occurs once in each file.
+        id_col1: str,
+        id_col2: str,
+    ) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
+        """Link employees whose IDs differ between the files, using their names.
 
-        This intentionally does not fuzzy-match spelling variants: a false payroll match is
-        riskier than leaving an employee in the manual-review queue.
+        1. Exact: the same set of name words, occurring once among the unmatched rows of each file.
+        2. Fuzzy: a similar name (see ``_name_similarity``) scoring at least NAME_LINK_THRESHOLD,
+           where each is the other's best candidate and beats the runner-up on both sides by
+           NAME_LINK_MARGIN. Anything ambiguous is left unlinked: a false payroll match is
+           riskier than a manual review.
+
+        Linked rows get a shared synthetic ID in ``merge_col``. Returns
+        ``(links, suggestions)``: links maps each synthetic ID to how it was matched;
+        suggestions are close pairs that were not linked, for a reviewer to confirm.
         """
+        links: Dict[str, Dict[str, Any]] = {}
         if not name_col1 or not name_col2 or name_col1 not in df1.columns or name_col2 not in df2.columns:
-            return []
+            return links, []
 
-        unmatched1 = df1.loc[~df1[merge_col].isin(df2[merge_col])].copy()
-        unmatched2 = df2.loc[~df2[merge_col].isin(df1[merge_col])].copy()
+        # Rows whose ID has no counterpart, including rows with a blank ID.
+        ids1 = set(df1[merge_col]) - {''}
+        ids2 = set(df2[merge_col]) - {''}
+        unmatched1 = df1.loc[~df1[merge_col].isin(ids2)].copy()
+        unmatched2 = df2.loc[~df2[merge_col].isin(ids1)].copy()
         unmatched1['_name_match_key'] = unmatched1[name_col1].apply(cls._name_match_key)
         unmatched2['_name_match_key'] = unmatched2[name_col2].apply(cls._name_match_key)
 
+        # ── 1. Exact name-word match ──────────────────────────────────────────────
         counts1 = unmatched1.loc[unmatched1['_name_match_key'] != '', '_name_match_key'].value_counts()
         counts2 = unmatched2.loc[unmatched2['_name_match_key'] != '', '_name_match_key'].value_counts()
         unique_keys = sorted(set(counts1[counts1 == 1].index) & set(counts2[counts2 == 1].index))
 
         for key in unique_keys:
             synthetic_id = f'_name_match:{key}'
-            df1.loc[unmatched1.index[unmatched1['_name_match_key'] == key], merge_col] = synthetic_id
-            df2.loc[unmatched2.index[unmatched2['_name_match_key'] == key], merge_col] = synthetic_id
-        return unique_keys
+            index1 = unmatched1.index[unmatched1['_name_match_key'] == key]
+            index2 = unmatched2.index[unmatched2['_name_match_key'] == key]
+            df1.loc[index1, merge_col] = synthetic_id
+            df2.loc[index2, merge_col] = synthetic_id
+            links[synthetic_id] = {
+                'method': 'unique_name_match',
+                'score': 100.0,
+                'reason': 'same name words',
+            }
+        linked_keys = set(unique_keys)
+        remaining1 = unmatched1[
+            (unmatched1['_name_match_key'] != '') & ~unmatched1['_name_match_key'].isin(linked_keys)
+        ]
+        remaining2 = unmatched2[
+            (unmatched2['_name_match_key'] != '') & ~unmatched2['_name_match_key'].isin(linked_keys)
+        ]
+        if remaining1.empty or remaining2.empty:
+            return links, []
+
+        # ── 2. Fuzzy name match ───────────────────────────────────────────────────
+        names1 = remaining1[name_col1].tolist()
+        names2 = remaining2[name_col2].tolist()
+        # Cheap vectorised pre-filter; the careful score only runs on plausible pairs.
+        prefilter = rapidfuzz_process.cdist(
+            remaining1['_name_match_key'].tolist(),
+            remaining2['_name_match_key'].tolist(),
+            scorer=rapidfuzz_fuzz.token_set_ratio,
+            score_cutoff=50,
+        )
+        identity_pairs = cls._identity_column_pairs(
+            df1, df2,
+            exclude1={id_col1, name_col1, merge_col},
+            exclude2={id_col2, name_col2, merge_col},
+        )
+
+        def identity_evidence(i: int, j: int) -> Tuple[List[str], List[str]]:
+            agree, conflict = [], []
+            for meaning, column1, column2 in identity_pairs:
+                value1 = cls._identity_value(remaining1.iloc[i][column1])
+                value2 = cls._identity_value(remaining2.iloc[j][column2])
+                if value1 and value2:
+                    (agree if value1 == value2 else conflict).append(meaning)
+            return agree, conflict
+
+        # Name similarity, adjusted by any account / SSNIT / Ghana Card number both files hold.
+        scores: Dict[Tuple[int, int], Tuple[float, str]] = {}
+        for i, j in zip(*np.nonzero(prefilter)):
+            i, j = int(i), int(j)
+            score, reason = cls._name_similarity(names1[i], names2[j])
+            if score < cls.NAME_SUGGEST_THRESHOLD:
+                continue
+            agree, conflict = identity_evidence(i, j)
+            if agree and not conflict:
+                score = min(100.0, score + cls.NAME_IDENTITY_AGREE_BONUS)
+                reason += f"; same {', '.join(agree)}"
+            elif conflict and not agree:
+                score = max(0.0, score - cls.NAME_IDENTITY_CONFLICT_PENALTY)
+                reason += f"; different {', '.join(conflict)}"
+            elif agree and conflict:
+                reason += f"; same {', '.join(agree)} but different {', '.join(conflict)}"
+            scores[(i, j)] = (round(score, 1), reason)
+
+        # Candidates for each employee on either side, best first.
+        best_for_row1: Dict[int, List[Tuple[float, int]]] = {}
+        best_for_row2: Dict[int, List[Tuple[float, int]]] = {}
+        for (i, j), (score, _) in scores.items():
+            best_for_row1.setdefault(i, []).append((score, j))
+            best_for_row2.setdefault(j, []).append((score, i))
+        for candidates in (*best_for_row1.values(), *best_for_row2.values()):
+            candidates.sort(reverse=True)
+        rows1 = set(best_for_row1)
+
+        def runner_up(candidates: List[Tuple[float, int]]) -> float:
+            return candidates[1][0] if len(candidates) > 1 else 0.0
+
+        linked1, linked2 = set(), set()
+        for i in sorted(rows1):
+            best_score, j = best_for_row1[i][0]
+            mutual = best_for_row2[j][0][1] == i
+            clear = (
+                best_score - runner_up(best_for_row1[i]) >= cls.NAME_LINK_MARGIN
+                and best_score - runner_up(best_for_row2[j]) >= cls.NAME_LINK_MARGIN
+            )
+            if best_score >= cls.NAME_LINK_THRESHOLD and mutual and clear:
+                synthetic_id = f'_name_match:fuzzy:{i}:{j}'
+                df1.loc[remaining1.index[i], merge_col] = synthetic_id
+                df2.loc[remaining2.index[j], merge_col] = synthetic_id
+                links[synthetic_id] = {
+                    'method': 'fuzzy_name_match',
+                    'score': best_score,
+                    'reason': scores[(i, j)][1],
+                }
+                linked1.add(i)
+                linked2.add(j)
+
+        # Close pairs that were not linked, for a reviewer to confirm (best two per employee).
+        suggestions: List[Dict[str, Any]] = []
+        for i in sorted(rows1 - linked1):
+            candidates = [(s, j) for s, j in best_for_row1[i] if j not in linked2][:2]
+            for score, j in candidates:
+                suggestions.append({
+                    'file1_id': cls._json_safe_scalar(remaining1.iloc[i][id_col1]),
+                    'file2_id': cls._json_safe_scalar(remaining2.iloc[j][id_col2]),
+                    'file1_name': cls._json_safe_scalar(names1[i]),
+                    'file2_name': cls._json_safe_scalar(names2[j]),
+                    'score': score,
+                    'reason': scores[(i, j)][1],
+                    'not_linked_because': (
+                        'similarity is below the automatic-link threshold'
+                        if score < cls.NAME_LINK_THRESHOLD
+                        else 'more than one employee has a similar name'
+                    ),
+                })
+        return links, suggestions
 
     @staticmethod
     def _find_context_column(columns: Any, terms: List[str]) -> Optional[str]:
@@ -520,13 +800,13 @@ class ComparisonService:
             df2_work[id_col2], normalize_ids, keep_digits
         )
 
-        name_matched_keys = (
+        name_links, name_match_suggestions = (
             ComparisonService._match_unmatched_ids_by_name(
-                df1_work, df2_work, merge_col, name_col1, name_col2
+                df1_work, df2_work, merge_col, name_col1, name_col2, id_col1, id_col2
             )
-            if match_unmatched_by_name else []
+            if match_unmatched_by_name else ({}, [])
         )
-        name_matched_ids = {f'_name_match:{key}' for key in name_matched_keys}
+        name_matched_ids = set(name_links)
 
         # Employees whose ID column could not be normalised (blank, None, non-numeric, etc.)
         # These are excluded from all matching — surface them so the caller can fix them.
@@ -600,15 +880,27 @@ class ComparisonService:
         mismatch_rows = []
         matched_without_differences = 0
 
+        def first_present(*values: Any) -> Any:
+            for value in values:
+                if value is not None and not (isinstance(value, float) and pd.isna(value)) and str(value).strip():
+                    return value
+            return None
+
         for _, row in merged.iterrows():
             employee_issue_count = 0
+            first_issue_index = len(mismatch_rows)
+            name_link = name_links.get(row[merge_col])
             employee_id = (
-                row[merged_col_name(id_col2, 'file2')]
-                if row[merge_col] in name_matched_ids
+                first_present(
+                    row[merged_col_name(id_col2, 'file2')],
+                    row[merged_col_name(id_col1, 'file1')],
+                    row[merged_col_name(name_col2, 'file2')] if name_col2 else None,
+                )
+                if name_link
                 else row[merge_col]
             )
 
-            if row[merge_col] in name_matched_ids:
+            if name_link:
                 employee_issue_count += 1
                 issue = {
                     'issue_type': 'field_mismatch',
@@ -621,7 +913,6 @@ class ComparisonService:
                     'file1_value': row[merged_col_name(id_col1, 'file1')],
                     'file2_value': row[merged_col_name(id_col2, 'file2')],
                     'comparison_type': 'text',
-                    'matching_method': 'unique_name_match',
                 }
                 if name_col1 and merged_col_name(name_col1, 'file1') in merged.columns:
                     issue['file1_name'] = row[merged_col_name(name_col1, 'file1')]
@@ -712,6 +1003,14 @@ class ComparisonService:
                     for key, value in issue.items()
                 })
 
+            # Every difference of a name-linked employee records how the link was made,
+            # so a reviewer can weigh a fuzzy link differently from an ID match.
+            if name_link:
+                for issue_row in mismatch_rows[first_issue_index:]:
+                    issue_row['matching_method'] = name_link['method']
+                    issue_row['name_match_score'] = name_link['score']
+                    issue_row['name_match_reason'] = name_link['reason']
+
             if employee_issue_count == 0:
                 matched_without_differences += 1
 
@@ -756,6 +1055,10 @@ class ComparisonService:
             'total_file2': len(df2),
             'matched': len(merged),
             'matched_by_name': len(name_matched_ids),
+            'matched_by_similar_name': sum(
+                1 for link in name_links.values() if link['method'] == 'fuzzy_name_match'
+            ),
+            'name_match_suggestions': name_match_suggestions,
             'only_in_file1': len(only_in_file1),
             'only_in_file2': len(only_in_file2),
             'employees_with_differences': issue_employee_count,

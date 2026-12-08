@@ -55,6 +55,16 @@ function inferIdColumn(columns) {
   return '';
 }
 
+function nameAuditSummary(summary = {}) {
+  const paired = summary.matched_by_name || 0;
+  const similar = summary.matched_by_similar_name || 0;
+  const possible = summary.possible_name_matches || 0;
+  let message = `Name-based audit completed: ${paired} unmatched employee(s) paired by name`;
+  if (similar) message += ` (${similar} by a similar spelling)`;
+  if (possible) message += `; ${possible} possible match(es) need your confirmation`;
+  return message;
+}
+
 function inferNameColumn(columns) {
   return findBestColumn(columns, ['name', 'employee name', 'fullname', 'full name', 'staff name', 'name of employee']);
 }
@@ -1915,7 +1925,7 @@ export default function Comparison() {
       clearErrorDetails();
       toast.success(
         matchUnmatchedByName
-          ? `Name-based audit completed: ${data.summary?.matched_by_name || 0} unmatched employee(s) paired by name`
+          ? nameAuditSummary(data.summary)
           : (mode === 'audit' ? 'Payroll audit completed' : 'Comparison completed')
       );
     } catch (error) {
@@ -3132,6 +3142,7 @@ export default function Comparison() {
                           <option value="branch_change">Branch Changes</option>
                           <option value="potential_new_hire">New Hires</option>
                           <option value="potential_resignation">Resignations</option>
+                          <option value="possible_name_match">Possible Same Employee (similar name)</option>
                           <option value="field_mismatch">Other Field Mismatches</option>
                         </select>
                       )}

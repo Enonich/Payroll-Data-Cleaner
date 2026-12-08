@@ -148,12 +148,22 @@ class ReconciliationService:
         explanation = f"{field or 'Field'} differs between {file1_label} and {file2_label}."
         category = str(row.get("category") or "").lower()
 
-        if row.get("matching_method") == "unique_name_match":
+        if row.get("matching_method") in ("unique_name_match", "fuzzy_name_match") and field == "Employee ID":
             suggested_action = "Confirm the employee ID update before approving payroll changes"
-            explanation = (
-                "Records were linked by a unique normalized employee name, despite a different "
-                f"ID in {file1_label} and {file2_label}."
-            )
+            if row.get("matching_method") == "fuzzy_name_match":
+                suggested_action = (
+                    "Confirm these are the same employee, then correct the ID and name spelling"
+                )
+                explanation = (
+                    f"Records were linked by a similar name ({row.get('name_match_score')}% match: "
+                    f"{row.get('name_match_reason')}): '{row.get('file1_name')}' in {file1_label} and "
+                    f"'{row.get('file2_name')}' in {file2_label}, with different IDs."
+                )
+            else:
+                explanation = (
+                    "Records were linked by a unique normalized employee name, despite a different "
+                    f"ID in {file1_label} and {file2_label}."
+                )
         elif any(token in field_key for token in ["rank", "grade", "level"]):
             issue_type = "rank_change"
             suggested_action = f"Approve {file1_label} rank update if promotion/grade change is valid"
@@ -238,6 +248,15 @@ class ReconciliationService:
         for row in mismatch_rows:
             classified = cls._classify_field_issue(row, employee_fields, file1_label, file2_label)
             employee_name = row.get("file2_name") or row.get("file1_name")
+            confidence = 1.0
+            explanation = classified["explanation"]
+            if row.get("matching_method") == "fuzzy_name_match":
+                # The difference is only as reliable as the name link behind it.
+                confidence = round(float(row.get("name_match_score") or 0) / 100, 2)
+                if row.get("field") != "Employee ID":
+                    explanation += (
+                        f" (Employee linked by a similar name, {row.get('name_match_score')}% match.)"
+                    )
             issues.append({
                 "issue_type": classified["issue_type"],
                 "employee_id": cls._string_value(row.get("employee_id")),
@@ -246,10 +265,32 @@ class ReconciliationService:
                 "old_value": cls._string_value(row.get("file1_value")),
                 "new_value": cls._string_value(row.get("file2_value")),
                 "difference": classified["difference"],
-                "confidence": 1.0,
+                "confidence": confidence,
                 "suggested_action": classified["suggested_action"],
-                "explanation": classified["explanation"],
+                "explanation": explanation,
                 "source": cls._json_safe_row(row),
+            })
+
+        for suggestion in result.get("name_match_suggestions") or []:
+            issues.append({
+                "issue_type": "possible_name_match",
+                "employee_id": cls._string_value(suggestion.get("file2_id")) or cls._string_value(suggestion.get("file1_id")),
+                "employee_name": cls._string_value(suggestion.get("file2_name")),
+                "field": "Employee Identity",
+                "old_value": f"{suggestion.get('file1_id')} - {suggestion.get('file1_name')}",
+                "new_value": f"{suggestion.get('file2_id')} - {suggestion.get('file2_name')}",
+                "difference": None,
+                "confidence": round(float(suggestion.get("score") or 0) / 100, 2),
+                "suggested_action": (
+                    "Check whether these are the same employee; if so, correct the ID and name so they match"
+                ),
+                "explanation": (
+                    f"'{suggestion.get('file1_name')}' in {file1_label} and '{suggestion.get('file2_name')}' "
+                    f"in {file2_label} have similar names ({suggestion.get('score')}% match: "
+                    f"{suggestion.get('reason')}) but different IDs. Not linked automatically because "
+                    f"{suggestion.get('not_linked_because')}."
+                ),
+                "source": cls._json_safe_row(suggestion),
             })
 
         if include_presence_issues:

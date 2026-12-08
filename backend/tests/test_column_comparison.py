@@ -153,3 +153,140 @@ def test_issue_rows_without_presence_issues():
     assert len(issues_without_presence) == 1
     assert issues_without_presence[0]["field"] == "Total Allowance / Taxable Allowance"
     assert not any(i["field"] == "Employee Status" for i in issues_without_presence)
+
+
+# ── Similar-name linking for employees whose IDs differ ──────────────────────────
+
+def _name_audit(file1_rows, file2_rows, mappings=None):
+    return ComparisonService.compare_employee_data(
+        pd.DataFrame(file1_rows),
+        pd.DataFrame(file2_rows),
+        id_col1="id",
+        id_col2="id",
+        column_mappings=mappings or [{"file1": "Fuel", "file2": "Fuel", "label": "Fuel", "type": "currency"}],
+        name_col1="name",
+        name_col2="name",
+        match_unmatched_by_name=True,
+    )
+
+
+def _linked_pairs(result):
+    rows = result["mismatches_df"]
+    if rows.empty:
+        return set()
+    id_rows = rows[rows["field"] == "Employee ID"]
+    return set(zip(id_rows["file1_id"], id_rows["file2_id"]))
+
+
+def test_slightly_different_name_is_linked_and_its_fields_compared():
+    result = _name_audit(
+        [{"id": "OLD-1", "name": "Rosemary Appiah", "Fuel": 500.0}],
+        [{"id": "NEW-1", "name": "Rosemary Apiah", "Fuel": 650.0}],
+    )
+
+    assert _linked_pairs(result) == {("OLD-1", "NEW-1")}
+    assert result["matched_by_similar_name"] == 1
+    rows = result["mismatches_df"]
+    fuel = rows[rows["field"] == "Fuel"].iloc[0]
+    assert fuel["difference"] == 150.0
+    assert fuel["matching_method"] == "fuzzy_name_match"
+    assert 88 <= fuel["name_match_score"] < 100
+
+
+def test_initial_extra_middle_name_and_joined_words_are_linked():
+    result = _name_audit(
+        [
+            {"id": "A1", "name": "Kwame Mensah", "Fuel": 1.0},
+            {"id": "A2", "name": "Ama Serwaa Bonsu", "Fuel": 1.0},
+            {"id": "A3", "name": "Abdul-Rahman Musah", "Fuel": 1.0},
+        ],
+        [
+            {"id": "B1", "name": "K. Mensah", "Fuel": 1.0},
+            {"id": "B2", "name": "Bonsu Ama", "Fuel": 1.0},
+            {"id": "B3", "name": "ABDULRAHMAN MUSAH", "Fuel": 1.0},
+        ],
+    )
+    assert _linked_pairs(result) == {("A1", "B1"), ("A2", "B2"), ("A3", "B3")}
+
+
+def test_different_people_sharing_a_surname_are_never_linked_or_suggested():
+    result = _name_audit(
+        [{"id": "A1", "name": "Kofi Mensah", "Fuel": 1.0}, {"id": "A2", "name": "Yaw Asante", "Fuel": 1.0}],
+        [{"id": "B1", "name": "Ama Mensah", "Fuel": 1.0}, {"id": "B2", "name": "Yaa Asante", "Fuel": 1.0}],
+    )
+    assert _linked_pairs(result) == set()
+    assert result["name_match_suggestions"] == []
+    assert result["only_in_file1"] == 2 and result["only_in_file2"] == 2
+
+
+def test_borderline_name_is_suggested_not_linked():
+    result = _name_audit(
+        [{"id": "A1", "name": "Kojo Annan", "Fuel": 1.0}],
+        [{"id": "B1", "name": "Kojo Anane", "Fuel": 1.0}],
+    )
+    assert _linked_pairs(result) == set()
+    [suggestion] = result["name_match_suggestions"]
+    assert (suggestion["file1_id"], suggestion["file2_id"]) == ("A1", "B1")
+    assert "below the automatic-link threshold" in suggestion["not_linked_because"]
+
+
+def test_matching_account_number_confirms_a_borderline_name():
+    result = _name_audit(
+        [
+            {"id": "A1", "name": "Kojo Annan", "Account No": "0012345678", "Fuel": 1.0},
+            {"id": "A9", "name": "Other Person", "Account No": "9988776655", "Fuel": 1.0},
+        ],
+        [
+            {"id": "B1", "name": "Kojo Anane", "Account No": "12345678", "Fuel": 1.0},
+            {"id": "B9", "name": "Someone Else", "Account No": "1122334455", "Fuel": 1.0},
+        ],
+    )
+    assert _linked_pairs(result) == {("A1", "B1")}
+    reason = result["mismatches_df"]["name_match_reason"].iloc[0]
+    assert "same Account number" in reason
+
+
+def test_different_account_number_blocks_a_similar_name():
+    result = _name_audit(
+        [
+            {"id": "A1", "name": "Kwame Mensah", "Account No": "1111111111", "Fuel": 1.0},
+            {"id": "A9", "name": "Other Person", "Account No": "9988776655", "Fuel": 1.0},
+        ],
+        [
+            {"id": "B1", "name": "K. Mensah", "Account No": "2222222222", "Fuel": 1.0},
+            {"id": "B9", "name": "Someone Else", "Account No": "1122334455", "Fuel": 1.0},
+        ],
+    )
+    assert _linked_pairs(result) == set()
+    [suggestion] = result["name_match_suggestions"]
+    assert "different Account number" in suggestion["reason"]
+
+
+def test_two_similar_candidates_are_ambiguous_and_not_linked():
+    result = _name_audit(
+        [{"id": "A1", "name": "Kwame Mensah", "Fuel": 1.0}],
+        [{"id": "B1", "name": "K. Mensah", "Fuel": 1.0}, {"id": "B2", "name": "Kwame Mensa", "Fuel": 1.0}],
+    )
+    assert _linked_pairs(result) == set()
+    assert {s["file2_id"] for s in result["name_match_suggestions"]} == {"B1", "B2"}
+    assert all("more than one" in s["not_linked_because"] for s in result["name_match_suggestions"])
+
+
+def test_review_issues_carry_name_link_confidence_and_suggestions():
+    result = _name_audit(
+        [{"id": "OLD-1", "name": "Rosemary Appiah", "Fuel": 500.0}, {"id": "A1", "name": "Kojo Annan", "Fuel": 1.0}],
+        [{"id": "NEW-1", "name": "Rosemary Apiah", "Fuel": 650.0}, {"id": "B1", "name": "Kojo Anane", "Fuel": 1.0}],
+    )
+    issues = ReconciliationService._issue_rows_from_result(result, "May", "June", include_presence_issues=False)
+
+    linked = [i for i in issues if i["employee_id"] == "NEW-1"]
+    assert {i["field"] for i in linked} == {"Employee ID", "Fuel"}
+    assert all(0.88 <= i["confidence"] < 1 for i in linked)
+    id_issue = next(i for i in linked if i["field"] == "Employee ID")
+    assert "'Rosemary Appiah' in May" in id_issue["explanation"]
+    assert "similar name" in next(i for i in linked if i["field"] == "Fuel")["explanation"]
+
+    [possible] = [i for i in issues if i["issue_type"] == "possible_name_match"]
+    assert possible["old_value"] == "A1 - Kojo Annan"
+    assert possible["new_value"] == "B1 - Kojo Anane"
+    assert possible["confidence"] < 0.88

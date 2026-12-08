@@ -460,6 +460,8 @@ async def compare_employee_data(request: EmployeeDataComparisonRequest):
                 "total_file2": result['total_file2'],
                 "matched": result['matched'],
                 "matched_by_name": result['matched_by_name'],
+                "matched_by_similar_name": result['matched_by_similar_name'],
+                "possible_name_matches": len(result['name_match_suggestions']),
                 "only_in_file1": result['only_in_file1'],
                 "only_in_file2": result['only_in_file2'],
                 "employees_with_differences": result['employees_with_differences'],
@@ -488,6 +490,7 @@ async def compare_employee_data(request: EmployeeDataComparisonRequest):
                 "auto_mapped": bool(resolved_name_col1 and resolved_name_col2),
             },
             "audit_match_mode": "name_for_unmatched" if request.match_unmatched_by_name else "id_only",
+            "name_match_suggestions": result['name_match_suggestions'],
             "presence_preview": {
                 "only_in_file1": result['only_in_file1_preview'],
                 "only_in_file2": result['only_in_file2_preview'],

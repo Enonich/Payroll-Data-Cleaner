@@ -742,7 +742,7 @@
         "Names"
       ],
       "category": "identity",
-      "type": "currency"
+      "type": "text"
     },
     {
       "label": "STAFF NAMES",
@@ -750,7 +750,7 @@
         "staff names"
       ],
       "category": "identity",
-      "type": "currency"
+      "type": "text"
     },
     {
       "label": "Ghana Card",
@@ -758,7 +758,7 @@
         "ghana card"
       ],
       "category": "identity",
-      "type": "currency"
+      "type": "text"
     },
     {
       "label": "Non-tax Allow.",
@@ -821,7 +821,7 @@
       "aliases": [
         "telephone"
       ],
-      "category": "identity",
+      "category": "deductions",
       "type": "currency"
     },
     {
