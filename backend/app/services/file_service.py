@@ -20,10 +20,26 @@ class FileService:
     _files: Dict[str, Dict] = {}
     _dataframes: Dict[str, pd.DataFrame] = {}
     _catalog_path = UPLOAD_DIR / "file_catalog.json"
-    _retained_upload_count = 2
+    # Two payroll files plus an allowance/deduction breakdown file.
+    _retained_upload_count = 3
+    # Only a process that has read the catalog may write it. Otherwise a script or test that
+    # touches one file would replace the catalog with just that file, losing original names.
+    _catalog_loaded = False
+
+    @classmethod
+    def _read_catalog(cls) -> Dict[str, Dict]:
+        if not cls._catalog_path.exists():
+            return {}
+        try:
+            with open(cls._catalog_path, encoding='utf-8') as catalog_file:
+                return json.load(catalog_file)
+        except (OSError, json.JSONDecodeError):
+            return {}
 
     @classmethod
     def _persist_catalog(cls) -> None:
+        if not cls._catalog_loaded:
+            return
         catalog = {
             file_id: metadata
             for file_id, metadata in cls._files.items()
@@ -37,13 +53,8 @@ class FileService:
     @classmethod
     def load_persisted_files(cls) -> None:
         """Restore uploaded-file metadata after a server restart."""
-        catalog = {}
-        if cls._catalog_path.exists():
-            try:
-                with open(cls._catalog_path, encoding='utf-8') as catalog_file:
-                    catalog = json.load(catalog_file)
-            except (OSError, json.JSONDecodeError):
-                catalog = {}
+        catalog = cls._read_catalog()
+        cls._catalog_loaded = True
 
         for file_id, metadata in catalog.items():
             filepath = Path(metadata.get('filepath', ''))
@@ -225,14 +236,15 @@ class FileService:
             if not filepath.exists():
                 continue
             try:
-                metadata = cls._files.get(file_id, {
+                # Prefer what the catalog knows (the original filename) over a placeholder.
+                metadata = cls._files.get(file_id) or cls._read_catalog().get(file_id) or {
                     'id': file_id,
                     'filename': filepath.name,
                     'filepath': str(filepath),
                     'file_type': ext,
                     'size': filepath.stat().st_size,
                     'uploaded_at': datetime.now().isoformat(),
-                })
+                }
                 selected_sheet = metadata.get('selected_sheet', 0)
                 df, encoding = cls.read_file(filepath, filepath.name, sheet_name=selected_sheet)
                 metadata.update({
