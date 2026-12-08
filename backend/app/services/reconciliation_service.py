@@ -107,17 +107,6 @@ class ReconciliationService:
                 return col
         return None
 
-    @classmethod
-    def _count_missing_ids(cls, file_id: str) -> int:
-        df = FileService.get_dataframe(file_id)
-        id_column = cls._find_id_column(df)
-        if df is None or id_column is None:
-            return 0
-
-        series = df[id_column]
-        missing_mask = series.isna() | (series.astype(str).str.strip() == "")
-        return int(missing_mask.sum())
-
     @staticmethod
     def _parse_run(row: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -384,6 +373,7 @@ class ReconciliationService:
         column_pairs: Optional[List[Dict[str, Any]]] = None,
         id_columns: Optional[Dict[str, Optional[str]]] = None,
         tolerance: Optional[float] = None,
+        match_mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         run_id = str(uuid.uuid4())
         now = cls._now()
@@ -411,6 +401,9 @@ class ReconciliationService:
             "id_columns": id_columns or {},
             # The audit's numeric tolerance, so investigations treat small differences the same way.
             "tolerance": tolerance,
+            # "name_for_unmatched" marks a follow-up run that covers only employees linked by
+            # name; the dashboard summarises full audits, not these.
+            "match_mode": match_mode or "id_only",
         }
 
         DBService.execute(
@@ -1136,55 +1129,125 @@ class ReconciliationService:
             "report_bytes": report_bytes,
         }
 
+    DASHBOARD_GROUPS = (
+        ("pay", "Pay", ("basic_salary_change", "annual_salary_change", "take_home_change", "salary_change")),
+        ("allowances", "Allowances", ("allowance_change",)),
+        ("statutory", "Statutory deductions", ("statutory_deduction_change",)),
+        ("deductions", "Other deductions", ("non_statutory_deduction_change", "deduction_change")),
+        ("details", "Employee details", ("rank_change", "branch_change", "field_mismatch")),
+        ("people", "New hires & leavers", ("potential_new_hire", "potential_resignation", "possible_name_match")),
+    )
+
+    @classmethod
+    def _is_name_followup_run(cls, run: Dict[str, Any]) -> bool:
+        """A run made by "match by name", which audits only the employees linked by name.
+        Newer runs say so in their summary; older ones are recognised by their name links,
+        which only that kind of run creates."""
+        mode = (run.get("summary") or {}).get("match_mode")
+        if mode:
+            return mode == "name_for_unmatched"
+        row = DBService.fetch_one(
+            """
+            SELECT 1 AS found FROM reconciliation_issues
+            WHERE run_id = ? AND (source_json LIKE '%unique_name_match%' OR source_json LIKE '%fuzzy_name_match%')
+            LIMIT 1
+            """,
+            (run["id"],),
+        )
+        return bool(row)
+
+    @staticmethod
+    def _amount(issue: Dict[str, Any]) -> Optional[float]:
+        """The money difference of an issue, or None for text and presence issues."""
+        source = issue.get("source") or {}
+        if str(source.get("comparison_type") or "").lower() not in ("currency", "number", "numeric"):
+            return None
+        try:
+            value = float(issue.get("difference"))
+        except (TypeError, ValueError):
+            return None
+        return value if math.isfinite(value) else None
+
     @classmethod
     def get_dashboard_summary(cls) -> Dict[str, Any]:
         runs = cls.list_runs()
-        latest = runs[0] if runs else None
-
+        full_runs = [run for run in runs if not cls._is_name_followup_run(run)]
+        latest = full_runs[0] if full_runs else (runs[0] if runs else None)
         if not latest:
-            return {
-                "has_data": False,
-                "latest_run": None,
-                "metrics": {
-                    "total_records": 0,
-                    "matched_employees": 0,
-                    "new_employees": 0,
-                    "potential_resignations": 0,
-                    "missing_ids": 0,
-                    "salary_changes": 0,
-                    "rank_changes": 0,
-                    "calculation_errors": 0,
-                    "manual_reviews_needed": 0,
-                },
-                "recent_runs": [],
-            }
+            return {"has_data": False, "latest_run": None, "recent_runs": []}
 
         run = cls.get_run(latest["id"])
-        type_counts = run.get("type_counts", {})
+        issues = run.get("issues", [])
         status_counts = run.get("status_counts", {})
         summary = run.get("summary", {})
 
-        metrics = {
-            "total_records": int(summary.get("total_file2", summary.get("total_file1", 0)) or 0),
-            "matched_employees": int(summary.get("matched", 0) or 0),
-            "new_employees": int(type_counts.get("potential_new_hire", 0) or 0),
-            "potential_resignations": int(type_counts.get("potential_resignation", 0) or 0),
-            "missing_ids": cls._count_missing_ids(run["source_file2_id"]),
-            "salary_changes": int(type_counts.get("salary_change", 0) or 0),
-            "rank_changes": int(type_counts.get("rank_change", 0) or 0),
-            "calculation_errors": int(type_counts.get("calculation_error", 0) or 0),
-            "manual_reviews_needed": int(status_counts.get("open", 0) or 0),
+        # Where the differences are: counts, open counts and money per area of the payroll.
+        group_of = {issue_type: key for key, _, types in cls.DASHBOARD_GROUPS for issue_type in types}
+        groups = {key: {"key": key, "label": label, "count": 0, "open": 0, "amount": 0.0, "employees": set()}
+                  for key, label, _ in cls.DASHBOARD_GROUPS}
+        for issue in issues:
+            group = groups[group_of.get(issue.get("issue_type"), "details")]
+            group["count"] += 1
+            group["open"] += 1 if issue.get("status") == "open" else 0
+            group["employees"].add(issue.get("employee_id"))
+            amount = cls._amount(issue)
+            if amount is not None:
+                group["amount"] += abs(amount)
+        group_list = [
+            dict(group, employees=len(group["employees"]), amount=round(group["amount"], 2))
+            for group in groups.values() if group["count"]
+        ]
+
+        money_issues = [issue for issue in issues if cls._amount(issue) is not None]
+        top_differences = [
+            {
+                "issue_id": issue["id"],
+                "employee_id": issue.get("employee_id"),
+                "employee_name": issue.get("employee_name"),
+                "field": issue.get("field"),
+                "issue_type": issue.get("issue_type"),
+                "old_value": issue.get("old_value"),
+                "new_value": issue.get("new_value"),
+                "difference": cls._amount(issue),
+                "status": issue.get("status"),
+            }
+            for issue in sorted(money_issues, key=lambda i: abs(cls._amount(i)), reverse=True)[:8]
+        ]
+
+        total = len(issues)
+        open_count = int(status_counts.get("open", 0) or 0)
+        review = {
+            "total": total,
+            "open": open_count,
+            "approved": int(status_counts.get("approved", 0) or 0),
+            "rejected": int(status_counts.get("rejected", 0) or 0),
+            "ignored": int(status_counts.get("ignored", 0) or 0),
+            "reviewed_pct": round(100 * (total - open_count) / total, 1) if total else 100.0,
         }
 
-        recent_runs = []
-        for item in runs[:8]:
-            recent_runs.append({
+        open_by_run = {
+            row["run_id"]: int(row["n"])
+            for row in DBService.fetch_all(
+                "SELECT run_id, COUNT(*) AS n FROM reconciliation_issues WHERE status = 'open' GROUP BY run_id"
+            )
+        }
+        recent_runs = [
+            {
                 "id": item["id"],
                 "file1_label": item["file1_label"],
                 "file2_label": item["file2_label"],
-                "summary": item.get("summary", {}),
+                "matched": (item.get("summary") or {}).get("matched"),
+                "only_in_file1": (item.get("summary") or {}).get("only_in_file1"),
+                "only_in_file2": (item.get("summary") or {}).get("only_in_file2"),
+                "field_differences": (item.get("summary") or {}).get("field_differences"),
+                "open": open_by_run.get(item["id"], 0),
+                "name_followup": item not in full_runs,
+                "is_latest": item["id"] == run["id"],
+                "created_at": item["created_at"],
                 "updated_at": item["updated_at"],
-            })
+            }
+            for item in runs[:8]
+        ]
 
         return {
             "has_data": True,
@@ -1194,10 +1257,22 @@ class ReconciliationService:
                 "file2_label": run["file2_label"],
                 "created_at": run["created_at"],
                 "updated_at": run["updated_at"],
+                "tolerance": summary.get("tolerance"),
             },
-            "metrics": metrics,
+            "people": {
+                "matched": int(summary.get("matched", 0) or 0),
+                "with_differences": int(summary.get("employees_with_differences", 0) or 0),
+                "only_in_file1": int(summary.get("only_in_file1", 0) or 0),
+                "only_in_file2": int(summary.get("only_in_file2", 0) or 0),
+                "total_file1": int(summary.get("total_file1", 0) or 0),
+                "total_file2": int(summary.get("total_file2", 0) or 0),
+            },
+            "review": review,
+            "groups": group_list,
+            "total_amount": round(sum(abs(cls._amount(i)) for i in money_issues), 2),
+            "top_differences": top_differences,
             "status_counts": status_counts,
-            "type_counts": type_counts,
+            "type_counts": run.get("type_counts", {}),
             "recent_runs": recent_runs,
         }
 

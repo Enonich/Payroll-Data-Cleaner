@@ -455,6 +455,7 @@ async def compare_employee_data(request: EmployeeDataComparisonRequest):
                 ],
                 id_columns={"file1": request.id_col1, "file2": request.id_col2},
                 tolerance=request.tolerance,
+                match_mode="name_for_unmatched" if request.match_unmatched_by_name else "id_only",
             )
             reconciliation_payload = {
                 "id": reconciliation_run["id"],
