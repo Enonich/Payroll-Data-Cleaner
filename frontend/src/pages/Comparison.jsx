@@ -28,7 +28,6 @@ import {
   getColumnDefinitions,
   addColumnDefinitionEntry,
   replaceColumnDefinitions,
-  investigateEmployee,
   getEmployeeBundle,
 } from '../services/api';
 
@@ -399,280 +398,6 @@ function SectionHeading({ title, subtitle, children }) {
         {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
       </div>
       {children}
-    </div>
-  );
-}
-
-// ─── Severity config ──────────────────────────────────────────────────────────
-const SEV_CONFIG = {
-  critical: { bar: 'bg-red-500', badge: 'bg-red-100 text-red-700 border-red-200', card: 'border-red-200 bg-red-50/40', icon: '⚠', label: 'Critical' },
-  high: { bar: 'bg-orange-500', badge: 'bg-orange-100 text-orange-700 border-orange-200', card: 'border-orange-200 bg-orange-50/40', icon: '⚡', label: 'High' },
-  medium: { bar: 'bg-yellow-400', badge: 'bg-yellow-100 text-yellow-700 border-yellow-200', card: 'border-yellow-200 bg-yellow-50/40', icon: '◈', label: 'Medium' },
-  low: { bar: 'bg-emerald-500', badge: 'bg-emerald-100 text-emerald-700 border-emerald-200', card: 'border-emerald-200 bg-emerald-50/40', icon: '✓', label: 'Low' },
-};
-
-const RISK_BANNER = {
-  critical: 'bg-red-600',
-  high: 'bg-orange-500',
-  medium: 'bg-yellow-500',
-  low: 'bg-emerald-500',
-  unknown: 'bg-slate-400',
-};
-
-const CATEGORY_LABELS = {
-  net_pay: 'Net Pay',
-  paye: 'PAYE / Tax',
-  ssnit: 'SSNIT',
-  provident_fund: 'Provident Fund',
-  allowances: 'Allowances',
-  presence: 'Presence',
-  duplicates: 'Duplicates',
-  names: 'Names',
-  account_numbers: 'Account No.',
-  salary: 'Salary',
-  cross_field: 'Cross-Field',
-  data_quality: 'Data Quality',
-};
-
-function SeverityBadge({ severity }) {
-  const cfg = SEV_CONFIG[severity?.toLowerCase()] || SEV_CONFIG.low;
-  return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${cfg.badge}`}>
-      <span>{cfg.icon}</span>{cfg.label}
-    </span>
-  );
-}
-
-function FindingCard({ finding, index }) {
-  const [open, setOpen] = useState(false);
-  const cfg = SEV_CONFIG[finding.severity?.toLowerCase()] || SEV_CONFIG.low;
-  const catLabel = CATEGORY_LABELS[finding.category] || (finding.category || 'Finding');
-
-  return (
-    <div className={`rounded-xl border ${cfg.card} overflow-hidden transition-shadow hover:shadow-sm`}>
-      {/* colour bar */}
-      <div className={`h-1 w-full ${cfg.bar}`} />
-      <div className="p-4 space-y-2">
-        {/* header row */}
-        <div className="flex items-start justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-[10px] font-semibold uppercase tracking-widest text-slate-400 bg-slate-100 rounded px-1.5 py-0.5">
-              #{index + 1}
-            </span>
-            <span className="text-[11px] font-medium text-slate-500 bg-white/80 border border-slate-200 rounded-full px-2 py-0.5">
-              {catLabel}
-            </span>
-            {finding.affected_count > 0 && (
-              <span className="text-[11px] text-slate-400">{finding.affected_count} affected</span>
-            )}
-          </div>
-          <SeverityBadge severity={finding.severity} />
-        </div>
-
-        {/* finding text */}
-        <p className="text-sm text-slate-800 leading-relaxed">{finding.finding}</p>
-
-        {/* recommended action */}
-        {finding.recommended_action && (
-          <div className="flex items-start gap-2 rounded-lg bg-white/60 border border-slate-200 px-3 py-2">
-            <span className="text-blue-500 mt-0.5 flex-shrink-0 text-xs font-bold">→</span>
-            <p className="text-xs text-slate-700 leading-relaxed">{finding.recommended_action}</p>
-          </div>
-        )}
-
-        {/* collapsible evidence */}
-        {finding.evidence && (
-          <button
-            type="button"
-            onClick={() => setOpen(o => !o)}
-            className="text-[11px] text-slate-400 hover:text-slate-600 flex items-center gap-1 transition-colors"
-          >
-            <span>{open ? '▾' : '▸'}</span> Evidence
-          </button>
-        )}
-        {open && finding.evidence && (
-          <div className="rounded-lg bg-slate-900 px-3 py-2 mt-1">
-            <p className="text-[11px] text-slate-300 font-mono leading-relaxed whitespace-pre-wrap break-all">
-              {finding.evidence}
-            </p>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function StatutoryGrid({ compliance }) {
-  if (!compliance) return null;
-  const checks = [
-    { key: 'ssnit_ok', label: 'SSNIT' },
-    { key: 'paye_ok', label: 'PAYE' },
-    { key: 'net_pay_ok', label: 'Net Pay' },
-    { key: 'ssf_ok', label: 'SSF' },
-  ];
-  return (
-    <div className="space-y-2">
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-        {checks.map(({ key, label }) => {
-          const val = compliance[key];
-          const status = val === true ? 'ok' : val === false ? 'fail' : 'unknown';
-          const cls = {
-            ok: 'bg-emerald-50 border-emerald-200 text-emerald-700',
-            fail: 'bg-red-50 border-red-200 text-red-700',
-            unknown: 'bg-slate-50 border-slate-200 text-slate-500',
-          }[status];
-          const icon = { ok: '✓', fail: '✗', unknown: '—' }[status];
-          return (
-            <div key={key} className={`rounded-lg border p-2 text-center ${cls}`}>
-              <div className="text-lg font-bold">{icon}</div>
-              <div className="text-[11px] font-medium uppercase tracking-wide mt-0.5">{label}</div>
-            </div>
-          );
-        })}
-      </div>
-      {compliance.notes && (
-        <p className="text-[11px] text-slate-500 italic">{compliance.notes}</p>
-      )}
-    </div>
-  );
-}
-
-function AIAuditPanel({ audit }) {
-  const [activeTab, setActiveTab] = useState('findings');
-  if (!audit) return null;
-
-  const risk = String(audit.risk_level || 'unknown').toLowerCase();
-  const riskBanner = RISK_BANNER[risk] || RISK_BANNER.unknown;
-  const findings = audit.key_findings || [];
-  const severityOrder = ['critical', 'high', 'medium', 'low'];
-  const sorted = [...findings].sort((a, b) => {
-    const ai = severityOrder.indexOf(String(a.severity || '').toLowerCase());
-    const bi = severityOrder.indexOf(String(b.severity || '').toLowerCase());
-    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
-  });
-
-  const sevCounts = findings.reduce((acc, f) => {
-    const s = String(f.severity || 'low').toLowerCase();
-    acc[s] = (acc[s] || 0) + 1;
-    return acc;
-  }, {});
-
-  const tabs = [
-    { id: 'findings', label: `Findings (${findings.length})` },
-    { id: 'statutory', label: 'Statutory' },
-    { id: 'actions', label: `Actions (${(audit.recommended_actions || []).length})` },
-  ];
-
-  return (
-    <div className="card overflow-hidden">
-      {/* risk banner */}
-      <div className={`${riskBanner} px-5 py-3 flex items-center justify-between gap-3 flex-wrap`}>
-        <div className="flex items-center gap-3">
-          <div>
-            <p className="text-xs font-semibold text-white/80 uppercase tracking-widest">AI Payroll Audit</p>
-            <p className="text-white font-semibold text-sm mt-0.5">
-              Risk Level: {risk.charAt(0).toUpperCase() + risk.slice(1)}
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          {sevCounts.critical > 0 && <span className="bg-white/20 text-white text-xs font-semibold rounded-full px-2 py-0.5">{sevCounts.critical} critical</span>}
-          {sevCounts.high > 0 && <span className="bg-white/20 text-white text-xs font-semibold rounded-full px-2 py-0.5">{sevCounts.high} high</span>}
-          {sevCounts.medium > 0 && <span className="bg-white/20 text-white text-xs font-semibold rounded-full px-2 py-0.5">{sevCounts.medium} medium</span>}
-          {sevCounts.low > 0 && <span className="bg-white/20 text-white text-xs font-semibold rounded-full px-2 py-0.5">{sevCounts.low} low</span>}
-          {audit.chunks_total > 0 && (
-            <span className="bg-white/10 text-white/80 text-xs rounded-full px-2 py-0.5">
-              {audit.chunks_processed}/{audit.chunks_total} AI chunks
-              {audit.chunks_with_fallback > 0 ? ` (${audit.chunks_with_fallback} fallback)` : ''}
-            </span>
-          )}
-        </div>
-      </div>
-
-      <div className="p-5 space-y-4">
-        {/* model + availability */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-xs text-slate-500">
-            {audit.available ? `Model: ${audit.model}` : `AI unavailable — ${audit.model}`}
-          </span>
-          {!audit.available && (
-            <span className="badge badge-yellow">Deterministic fallback active</span>
-          )}
-        </div>
-
-        {/* warning box */}
-        {audit.warning && (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-            <p className="font-medium mb-0.5">AI layer note</p>
-            <p>{audit.warning}</p>
-          </div>
-        )}
-
-        {/* executive summary */}
-        {audit.executive_summary && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-            <p className="text-[10px] font-semibold uppercase tracking-widest text-slate-400 mb-1.5">Executive Summary</p>
-            <p className="text-sm text-slate-800 leading-relaxed">{audit.executive_summary}</p>
-          </div>
-        )}
-
-        {/* tab bar */}
-        <div className="flex rounded-lg border border-slate-200 overflow-hidden w-fit bg-slate-50 p-0.5 gap-0.5">
-          {tabs.map(tab => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`px-4 py-1.5 rounded text-xs font-medium transition-all ${activeTab === tab.id
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-500 hover:text-slate-700 hover:bg-white/60'
-                }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {/* findings tab */}
-        {activeTab === 'findings' && (
-          <div className="space-y-3">
-            {sorted.length === 0 ? (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-4 text-center">
-                <p className="text-2xl mb-1">✓</p>
-                <p className="text-sm font-semibold text-emerald-800">No issues found</p>
-                <p className="text-xs text-emerald-600 mt-0.5">All deterministic checks passed.</p>
-              </div>
-            ) : (
-              sorted.map((finding, index) => (
-                <FindingCard key={`${finding.category}-${index}`} finding={finding} index={index} />
-              ))
-            )}
-          </div>
-        )}
-
-        {/* statutory compliance tab */}
-        {activeTab === 'statutory' && (
-          <StatutoryGrid compliance={audit.statutory_compliance} />
-        )}
-
-        {/* recommended actions tab */}
-        {activeTab === 'actions' && (
-          <div className="space-y-2">
-            {(audit.recommended_actions || []).length === 0 ? (
-              <p className="text-sm text-slate-500">No specific actions recommended.</p>
-            ) : (
-              (audit.recommended_actions || []).map((action, i) => (
-                <div key={i} className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-                  <span className="flex-shrink-0 w-5 h-5 rounded-full bg-blue-100 text-blue-700 text-[11px] font-bold flex items-center justify-center mt-0.5">
-                    {i + 1}
-                  </span>
-                  <p className="text-sm text-slate-700 leading-relaxed">{action}</p>
-                </div>
-              ))
-            )}
-          </div>
-        )}
-      </div>
     </div>
   );
 }
@@ -1256,14 +981,6 @@ function ColumnDefsManagerModal({ entries, onClose, onSaveEntry, onReplaceAll })
 
 // ─── Employee Investigation modal ─────────────────────────────────────────────
 
-const RISK_BADGE_CLASSES = {
-  low: 'bg-emerald-100 border-emerald-200 text-emerald-800',
-  medium: 'bg-amber-100 border-amber-200 text-amber-800',
-  high: 'bg-orange-100 border-orange-200 text-orange-800',
-  critical: 'bg-rose-100 border-rose-200 text-rose-800',
-  unknown: 'bg-slate-100 border-slate-200 text-slate-700',
-};
-
 function EmployeeRowTable({ label, row }) {
   if (!row) {
     return (
@@ -1538,10 +1255,7 @@ function EmployeeInvestigationModal({
   bundles,
   issueFields,
   loadingIds,
-  investigatingIds,
   onClose,
-  onInvestigate,
-  onInvestigateAll,
   onExportDifferences,
   exportingDifferences,
   focusGroup,
@@ -1550,8 +1264,6 @@ function EmployeeInvestigationModal({
   const [selectedDifferenceName, setSelectedDifferenceName] = useState('');
   const data = bundles?.[activeId];
   const loading = loadingIds?.has(activeId);
-  const investigating = investigatingIds?.has(activeId);
-  const investigation = data?.investigation;
   const issues = data?.issues || [];
   const multiple = employeeIds.length > 1;
   const file1Header = formatFileHeader(data?.file1_label || 'File 1');
@@ -1627,21 +1339,10 @@ function EmployeeInvestigationModal({
                       }`}
                   >
                     {tabBundle?.employee_name || id}
-                    {tabBundle?.investigation && (
-                      <span className="ml-1.5 inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 align-middle" />
-                    )}
                   </button>
                 );
               })}
             </div>
-            <button
-              type="button"
-              onClick={() => onInvestigateAll(employeeIds)}
-              disabled={employeeIds.every(id => investigatingIds?.has(id))}
-              className="btn btn-primary text-xs disabled:opacity-40 whitespace-nowrap"
-            >
-              Investigate All
-            </button>
             <button
               type="button"
               onClick={() => onExportDifferences(employeeIds, investigationRows.map(row => row.issue.id).filter(Boolean))}
@@ -1784,82 +1485,18 @@ function EmployeeInvestigationModal({
               </div>
               </details>
 
-              {/* AI investigation */}
-              <div className="order-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-semibold text-indigo-800 uppercase tracking-wide">AI Investigation</p>
-                  {investigation && (
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border ${RISK_BADGE_CLASSES[investigation.risk_level] || RISK_BADGE_CLASSES.unknown}`}>
-                      {investigation.risk_level || 'unknown'} risk
-                    </span>
-                  )}
+              {!multiple && issues.length > 0 && (
+                <div className="order-3 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onExportDifferences(employeeIds, investigationRows.map(row => row.issue.id).filter(Boolean))}
+                    disabled={exportingDifferences}
+                    className="btn btn-secondary text-xs disabled:opacity-40"
+                  >
+                    {exportingDifferences ? 'Preparing...' : 'Preview Detailed CSV'}
+                  </button>
                 </div>
-
-                {!investigation ? (
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onInvestigate(activeId)}
-                      disabled={investigating || issues.length === 0}
-                      className="btn btn-primary text-xs disabled:opacity-40"
-                    >
-                      {investigating ? 'Asking the AI…' : 'Ask AI to explain the difference'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onExportDifferences(employeeIds, investigationRows.map(row => row.issue.id).filter(Boolean))}
-                      disabled={exportingDifferences || employeeIds.length === 0}
-                      className="btn btn-secondary text-xs disabled:opacity-40"
-                    >
-                      {exportingDifferences ? 'Preparing...' : 'Preview Detailed CSV'}
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    {investigation.available === false && investigation.warning && (
-                      <p className="text-[11px] text-amber-700 italic">{investigation.warning}</p>
-                    )}
-                    <p className="text-sm text-slate-800 leading-relaxed">{investigation.explanation}</p>
-
-                    {investigation.root_causes?.length > 0 && (
-                      <div className="space-y-1.5">
-                        {investigation.root_causes.map((cause, idx) => (
-                          <div key={idx} className="rounded-lg border border-white bg-white/70 px-3 py-2 text-xs">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-semibold text-slate-900">{cause.field}</span>
-                              <span className="text-[10px] uppercase tracking-wide text-indigo-600 font-semibold">{cause.category}</span>
-                            </div>
-                            <p className="text-slate-600 mt-0.5">{cause.likely_cause}</p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {investigation.recommended_action && (
-                      <p className="text-xs text-slate-700"><span className="font-semibold">Recommended action:</span> {investigation.recommended_action}</p>
-                    )}
-
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onInvestigate(activeId)}
-                        disabled={investigating}
-                        className="text-[11px] px-2 py-1 rounded border font-semibold bg-white hover:bg-slate-50 border-slate-200 text-slate-600 disabled:opacity-40 transition-colors"
-                      >
-                        {investigating ? 'Re-running…' : 'Re-run investigation'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onExportDifferences(employeeIds, investigationRows.map(row => row.issue.id).filter(Boolean))}
-                        disabled={exportingDifferences || employeeIds.length === 0}
-                        className="text-[11px] px-2 py-1 rounded border font-semibold bg-white hover:bg-slate-50 border-slate-200 text-slate-600 disabled:opacity-40 transition-colors"
-                      >
-                        {exportingDifferences ? 'Preparing...' : 'Preview Detailed CSV'}
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
+              )}
             </>
           )}
         </div>
@@ -2100,8 +1737,7 @@ export default function Comparison() {
   const [investigateActiveId, setInvestigateActiveId] = useState(null);
   const [investigateBundles, setInvestigateBundles] = useState({});
   const [investigateLoadingIds, setInvestigateLoadingIds] = useState(() => new Set());
-  const [investigatingIds, setInvestigatingIds] = useState(() => new Set());
-  // Tracks in-flight investigation requests (bundle fetch + AI call) keyed so closing the
+  // Tracks in-flight investigation requests (bundle fetches) keyed so closing the
   // modal can abort every pending request instead of letting them keep running unseen.
   const investigateControllersRef = useRef(new Map());
 
@@ -2528,7 +2164,6 @@ export default function Comparison() {
         normalize_ids: matchOptions.normalizeIds,
         keep_digits: 0,
         tolerance: Number(matchOptions.tolerance) || DEFAULT_TOLERANCE,
-        use_ai: false,
         column_roles: Object.keys(column_roles).length > 0 ? column_roles : null,
         file1_label: file1Label || null,
         file2_label: file2Label || null,
@@ -2778,7 +2413,7 @@ export default function Comparison() {
   }
 
   function handleCloseInvestigation() {
-    // Abort every in-flight bundle/AI request so nothing keeps running after the modal closes.
+    // Abort every in-flight bundle request so nothing keeps running after the modal closes.
     for (const controller of investigateControllersRef.current.values()) {
       controller.abort();
     }
@@ -2789,40 +2424,7 @@ export default function Comparison() {
     setInvestigateActiveId(null);
     setInvestigateBundles({});
     setInvestigateLoadingIds(new Set());
-    setInvestigatingIds(new Set());
   }
-
-  // Runs the AI investigation for a single employee and updates only that employee's
-  // entry in the bundle map, keeping every employee's result isolated.
-  async function handleRunInvestigation(employeeId) {
-    const runId = reconciliationRun?.id;
-    if (!runId || !employeeId) return;
-    const controller = new AbortController();
-    investigateControllersRef.current.set(`investigate:${employeeId}`, controller);
-    setInvestigatingIds(prev => new Set(prev).add(employeeId));
-    try {
-      const bundle = await investigateEmployee(runId, employeeId, { signal: controller.signal, params: breakdownParams });
-      setInvestigateBundles(prev => ({ ...prev, [employeeId]: bundle }));
-    } catch (error) {
-      if (!isRequestCancelled(error)) {
-        toast.error(error.response?.data?.detail || `AI investigation failed for ${employeeId}`);
-      }
-    } finally {
-      investigateControllersRef.current.delete(`investigate:${employeeId}`);
-      setInvestigatingIds(prev => {
-        const next = new Set(prev);
-        next.delete(employeeId);
-        return next;
-      });
-    }
-  }
-
-  // Fires one independent AI call per employee (in parallel); each result lands only
-  // in that employee's own bundle entry so results never bleed across employees.
-  async function handleRunInvestigationAll(employeeIds) {
-    await Promise.all((employeeIds || []).map(id => handleRunInvestigation(id)));
-  }
-
 
   async function handleExportApprovedUpdates() {
     const runId = reconciliationRun?.id;
@@ -3591,8 +3193,6 @@ export default function Comparison() {
             </div>
           </div>
 
-          {activeTab === 'summary' && <AIAuditPanel audit={result.ai_audit} />}
-
           {/* Where the money differs */}
           {activeTab === 'summary' && (
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
@@ -4175,10 +3775,7 @@ export default function Comparison() {
           bundles={investigateBundles}
           issueFields={investigateIssueFields}
           loadingIds={investigateLoadingIds}
-          investigatingIds={investigatingIds}
           onClose={handleCloseInvestigation}
-          onInvestigate={handleRunInvestigation}
-          onInvestigateAll={handleRunInvestigationAll}
           onExportDifferences={handleExportInvestigatedDifferences}
           exportingDifferences={exportingInvestigatedDifferences}
           focusGroup={reconTypeFilter === 'allowance_change' ? 'allowances' : (reconTypeFilter === 'group:deductions' || DEDUCTION_TYPES.includes(reconTypeFilter)) ? 'deductions' : null}

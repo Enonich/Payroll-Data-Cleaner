@@ -5,10 +5,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
-from app import config
 from app.services.file_service import FileService
 from app.services.comparison_service import ComparisonService
-from app.services.ai_comparison_service import AIComparisonService
 from app.services.template_service import TemplateService
 from app.services.reconciliation_service import ReconciliationService
 
@@ -135,7 +133,6 @@ class EmployeeDataComparisonRequest(BaseModel):
     normalize_ids: bool = True
     keep_digits: int = 5
     tolerance: float = 0.05
-    use_ai: bool = False
     # Optional user-supplied column role overrides:
     # keys are column labels, values are 'allowance' | 'deduction' | 'earning'
     column_roles: Optional[Dict[str, str]] = None
@@ -380,10 +377,6 @@ async def compare_employee_data(request: EmployeeDataComparisonRequest):
             request.match_unmatched_by_name,
         )
 
-        ai_audit = None
-        if request.use_ai and config.LLM_AUDIT_ENABLED:
-            ai_audit = AIComparisonService.generate_audit(result, column_roles=request.column_roles)
-
         file1_info = FileService.get_file_info(request.file1_id) or {}
         file2_info = FileService.get_file_info(request.file2_id) or {}
         file1_label = request.file1_label or file1_info.get("filename", "File 1")
@@ -523,7 +516,6 @@ async def compare_employee_data(request: EmployeeDataComparisonRequest):
             },
             "reconciliation_run": reconciliation_payload,
             "reconciliation_warning": reconciliation_warning,
-            "ai_audit": ai_audit,
             "files_created": files_created,
             "preview_differences": ComparisonService._json_safe_dataframe(result['mismatches_df'].head(50)).to_dict('records')
             if len(result['mismatches_df']) > 0 else []

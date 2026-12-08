@@ -25,12 +25,6 @@ ALLOWED_EXTENSIONS = {'.csv', '.xlsx', '.xls'}
 # CSV encodings to try
 CSV_ENCODINGS = ['utf-8', 'latin-1', 'cp1252', 'iso-8859-1']
 
-# Local AI audit settings
-# Set LLM_AUDIT_ENABLED=true to re-enable the separate AI audit workflow.
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma4:e2b")
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-LLM_AUDIT_ENABLED = os.getenv("LLM_AUDIT_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
-
 # ── Statutory contribution rates (override via environment variables) ──────────
 # Storing rates here means tax-rule changes only require a config update,
 # not a code change.  Rates are Ghana 2024 defaults.
@@ -43,8 +37,8 @@ PF_EMPLOYER_RATE     = float(os.getenv("PF_EMPLOYER_RATE",     "0.075"))  # 7.5%
 ICU_PMSU_RATE        = float(os.getenv("ICU_PMSU_RATE",        "0.030"))  # 3.0%
 
 # ── Monthly PAYE bands (GRA 2024) ──────────────────────────────────────────────
-# Stored as plain dicts so they are JSON-serialisable and can be injected into
-# AI prompts or swapped out via PAYE_BANDS_JSON env var when GRA revises the bands.
+# Stored as plain dicts so they are JSON-serialisable and can be swapped out via
+# the PAYE_BANDS_JSON env var when GRA revises the bands.
 # "to": null means the band extends to infinity.
 _PAYE_BANDS_DEFAULT = [
     {"from": 0.0,    "to": 490.0,  "rate": 0.000, "label": "0% on first GHS 490"},

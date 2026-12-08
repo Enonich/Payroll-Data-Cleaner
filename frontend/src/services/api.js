@@ -276,11 +276,6 @@ export const getEmployeeBundle = async (runId, employeeId, config = {}) => {
   return response.data;
 };
 
-export const investigateEmployee = async (runId, employeeId, config = {}) => {
-  const response = await api.post(`/reconciliation/${runId}/employee/${encodeURIComponent(employeeId)}/investigate`, undefined, config);
-  return response.data;
-};
-
 // Export endpoints
 export const downloadCsv = (fileId, filename) => {
   const params = filename ? `?filename=${filename}` : '';
