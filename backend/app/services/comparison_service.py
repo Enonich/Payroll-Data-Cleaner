@@ -3,6 +3,7 @@ Comparison service - handles payroll file comparisons
 Extracted and generalized from the payroll comparison notebooks
 """
 import math
+import re
 import unicodedata
 from typing import Dict, List, Optional, Tuple, Any
 import pandas as pd
@@ -311,10 +312,24 @@ class ComparisonService:
             tokens = ComparisonService._name_tokens(value)
             return ' '.join(sorted(tokens))
 
-        text = str(value).strip()
+        text = ComparisonService._plain_text(value)
         if value_type == 'case_sensitive':
             return text
         return ' '.join(text.upper().split())
+
+    @staticmethod
+    def _plain_text(value: Any) -> str:
+        """A value as text, with whole numbers written without a decimal part.
+
+        Excel stores account numbers and codes as numbers, and a column with any blank cell is
+        read as floats, so 5511120000059541 arrives as 5511120000059541.0 while the other file
+        has it as text. The float is turned into its integer and a written ".0" is dropped,
+        as text: converting both sides to float would lose digits of long account numbers."""
+        if isinstance(value, (float, np.floating)) and math.isfinite(value) and float(value).is_integer():
+            return str(int(value))
+        text = str(value).strip()
+        whole = re.fullmatch(r'([-+]?\d+)\.0+', text)
+        return whole.group(1) if whole else text
 
     @staticmethod
     def _formatted_numeric_value(value: Any) -> Tuple[Optional[float], bool]:
@@ -947,8 +962,8 @@ class ComparisonService:
                         'field': label,
                         'file1_column': col1,
                         'file2_column': col2,
-                        'file1_value': value1,
-                        'file2_value': value2,
+                        'file1_value': value1 if value_type in ('currency', 'number', 'numeric') or pd.isna(value1) else ComparisonService._plain_text(value1),
+                        'file2_value': value2 if value_type in ('currency', 'number', 'numeric') or pd.isna(value2) else ComparisonService._plain_text(value2),
                         'comparison_type': value_type,
                         'category': mapping.get('category'),
                     }

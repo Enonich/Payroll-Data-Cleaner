@@ -322,3 +322,35 @@ def test_salary_comparison_uses_the_same_tolerance_rule():
     )
     assert result["with_differences"] == 1
     assert result["without_differences"] == 1
+
+
+def test_account_numbers_read_as_floats_match_the_same_number_as_text():
+    # A float column (any blank cell) turns 5511120000059541 into 5511120000059541.0.
+    df1 = pd.DataFrame([
+        {"id": "E1", "Account": 5511120000059541.0},
+        {"id": "E2", "Account": 5511120000102851.0},
+        {"id": "E3", "Account": None},
+        {"id": "E4", "Account": "0012345.0"},
+    ])
+    df2 = pd.DataFrame([
+        {"id": "E1", "Account": "5511120000059541"},
+        {"id": "E2", "Account": "5511120002420341"},   # a different account
+        {"id": "E3", "Account": "5511120000000001"},
+        {"id": "E4", "Account": "0012345"},
+    ])
+    result = ComparisonService.compare_employee_data(
+        df1, df2, id_col1="id", id_col2="id",
+        column_mappings=[{"file1": "Account", "file2": "Account", "label": "Account", "type": "text"}],
+        normalize_ids=True, keep_digits=0, tolerance=0.05, match_unmatched_by_name=False,
+    )
+    mismatches = result["mismatches_df"].set_index("employee_id")
+    assert sorted(mismatches.index) == ["E2", "E3"]
+    assert mismatches.loc["E2", "file1_value"] == "5511120000102851"   # shown without ".0"
+
+
+def test_long_account_numbers_are_not_compared_as_floats():
+    # 9007199254740993 and 9007199254740992 are equal as floats; as text they differ.
+    assert ComparisonService._values_differ("9007199254740993", "9007199254740992", "text", 0.05)
+    assert ComparisonService._plain_text(42.0) == "42"
+    assert ComparisonService._plain_text("1.50") == "1.50"
+    assert ComparisonService._plain_text("A-100.0") == "A-100.0"
