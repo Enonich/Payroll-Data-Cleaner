@@ -844,8 +844,46 @@ class ReconciliationService:
         actor: str = DEFAULT_ACTOR,
         note: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if action == "approve":
+            cls._check_bulk_approval(run_id, issue_ids, note)
         cls._apply_action(run_id, issue_ids, action, actor, note)
         return cls.get_run(run_id)
+
+    @staticmethod
+    def _approval_scope(issue: Dict[str, Any]) -> str:
+        """What kind of change an issue is: its field, or its type when it has no field
+        (new hires, resignations)."""
+        field = re.sub(r"\s+", " ", str(issue.get("field") or "")).strip().lower()
+        return f"field:{field}" if field else f"type:{issue.get('issue_type')}"
+
+    @classmethod
+    def _check_bulk_approval(cls, run_id: str, issue_ids: List[str], note: Optional[str]) -> None:
+        """A bulk approval must be a decision someone can explain: it needs a reason, and it
+        covers one kind of change (one field, e.g. an annual raise to Basic Salary) or one
+        employee (e.g. everything a promotion changed). Approval feeds the HR update export,
+        so approving thousands of unrelated changes in one click is refused."""
+        unique_ids = list(dict.fromkeys(issue_ids))
+        rows: List[Dict[str, Any]] = []
+        for start in range(0, len(unique_ids), 900):  # stay under SQLite's parameter limit
+            chunk = unique_ids[start:start + 900]
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(DBService.fetch_all(
+                f"SELECT id, status, issue_type, employee_id, field FROM reconciliation_issues "
+                f"WHERE id IN ({placeholders}) AND run_id = ?",
+                (*chunk, run_id),
+            ))
+        changing = [row for row in rows if row["status"] != "approved"]
+        if len(changing) <= 1:
+            return
+        if not str(note or "").strip():
+            raise ValueError("A reason is required to approve several issues at once")
+        scopes = {cls._approval_scope(row) for row in changing}
+        employees = {cls._string_value(row.get("employee_id")) for row in changing}
+        if len(scopes) > 1 and len(employees) > 1:
+            raise ValueError(
+                f"A bulk approval must cover one field or one employee; these {len(changing):,} issues "
+                f"span {len(scopes):,} fields and {len(employees):,} employees. Narrow it to one field or one employee first."
+            )
 
     @classmethod
     def export_approved_updates(cls, run_id: str) -> Dict[str, Any]:

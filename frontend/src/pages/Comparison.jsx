@@ -1717,6 +1717,48 @@ function DetailedExportPreviewModal({ preview, onClose, onDownload }) {
 // ─── Review decision dialog ───────────────────────────────────────────────────
 const REVIEWER_STORAGE_KEY = 'payroll-reviewer-name';
 const ACTION_STATUS = { approve: 'approved', reject: 'rejected', ignore: 'ignored', reopen: 'open' };
+// What kind of change an issue is, for bulk approval: its field, or its type when it has no
+// field (new hires, resignations). Mirrors the backend rule.
+function approvalScope(issue) {
+  const field = String(issue?.field || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return field ? `field:${field}` : `type:${issue?.issue_type}`;
+}
+
+// A bulk approval covers one field or one employee, so it is a decision someone can explain.
+// Returns why it is not allowed, or '' when it is.
+function bulkApprovalBlock(issues) {
+  const changing = issues.filter(i => i.status !== 'approved');
+  if (changing.length <= 1) return '';
+  const fields = new Set(changing.map(approvalScope));
+  const employees = new Set(changing.map(i => String(i.employee_id ?? '')));
+  if (fields.size > 1 && employees.size > 1) {
+    return `These ${formatNumber(changing.length)} issues span ${formatNumber(fields.size)} fields and ${formatNumber(employees.size)} employees. To approve in bulk, search for one field or one employee.`;
+  }
+  return '';
+}
+
+// Summary of what a bulk decision covers, shown before it is confirmed.
+function summarizeBulk(issues) {
+  const byField = new Map();
+  let total = 0;
+  let largest = null;
+  for (const issue of issues) {
+    const label = issue.field || formatIssueName(issue.issue_type);
+    byField.set(label, (byField.get(label) || 0) + 1);
+    const diff = getIssueDifferenceVal(issue);
+    if (Number.isFinite(diff)) {
+      total += diff;
+      if (!largest || Math.abs(diff) > Math.abs(largest.diff)) largest = { issue, diff };
+    }
+  }
+  return {
+    employees: new Set(issues.map(i => String(i.employee_id ?? ''))).size,
+    fields: [...byField.entries()].sort((a, b) => b[1] - a[1]),
+    total,
+    largest,
+  };
+}
+
 const DECISION_COPY = {
   approve: { verb: 'Approve', noteLabel: 'Note (optional)', placeholder: 'e.g. Promotion letter on file', tone: 'bg-emerald-600 hover:bg-emerald-700' },
   reject: { verb: 'Reject', noteLabel: 'Reason (required)', placeholder: 'e.g. Allowance should have stopped in April', tone: 'bg-rose-600 hover:bg-rose-700' },
@@ -1729,9 +1771,12 @@ const DECISION_COPY = {
 function DecisionDialog({ request, reviewer, onReviewerChange, onCancel, onConfirm, busy }) {
   const [note, setNote] = useState('');
   const copy = DECISION_COPY[request.action];
-  const needsReason = request.action === 'reject';
+  const { issue, count, alreadyInStatus, summary } = request;
+  // Rejections always need a reason; so does approving several issues at once, because a bulk
+  // approval goes straight into the HR update export.
+  const needsReason = request.action === 'reject' || (request.action === 'approve' && !issue && count - alreadyInStatus > 1);
   const canSubmit = !busy && (!needsReason || note.trim().length > 0);
-  const { issue, count, alreadyInStatus } = request;
+  const noteLabel = needsReason && request.action === 'approve' ? 'Reason (required for a bulk approval)' : copy.noteLabel;
 
   useEffect(() => {
     const onKey = e => { if (e.key === 'Escape') onCancel(); };
@@ -1765,6 +1810,26 @@ function DecisionDialog({ request, reviewer, onReviewerChange, onCancel, onConfi
               Each one is logged with your name{needsReason ? ' and this reason' : ''}.
             </p>
           )}
+          {!issue && summary && (
+            <div className="mt-3 rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700 space-y-1">
+              <p>
+                <span className="font-semibold">{formatNumber(count - alreadyInStatus)}</span> to change
+                {' · '}{formatNumber(summary.employees)} employee{summary.employees === 1 ? '' : 's'}
+                {summary.total !== 0 && <> · net effect <span className="font-mono">{summary.total > 0 ? '+' : ''}{formatCurrency(summary.total)}</span></>}
+              </p>
+              <p className="text-slate-500">
+                {summary.fields.slice(0, 4).map(([label, n]) => `${label} (${formatNumber(n)})`).join(', ')}
+                {summary.fields.length > 4 ? `, and ${formatNumber(summary.fields.length - 4)} more` : ''}
+              </p>
+              {summary.largest && (
+                <p className="text-slate-500">
+                  Largest: <span className="font-mono">{summary.largest.issue.employee_id || '—'}</span>
+                  {summary.largest.issue.employee_name ? ` ${summary.largest.issue.employee_name}` : ''}, {summary.largest.issue.field || formatIssueName(summary.largest.issue.issue_type)}{' '}
+                  <span className="font-mono">{summary.largest.diff > 0 ? '+' : ''}{formatCurrency(summary.largest.diff)}</span>
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         <label className="block space-y-1">
@@ -1781,7 +1846,7 @@ function DecisionDialog({ request, reviewer, onReviewerChange, onCancel, onConfi
         </label>
 
         <label className="block space-y-1">
-          <span className="text-xs font-medium text-slate-700">{copy.noteLabel}</span>
+          <span className="text-xs font-medium text-slate-700">{noteLabel}</span>
           <textarea
             value={note}
             onChange={e => setNote(e.target.value)}
@@ -2898,13 +2963,20 @@ export default function Comparison() {
   function handleBulkAction(action) {
     if (!reconciliationRun?.id || filteredIssues.length === 0) return;
     const target = ACTION_STATUS[action];
+    if (action === 'approve' && bulkApproveBlock) {
+      toast.error(bulkApproveBlock);
+      return;
+    }
     setDecisionRequest({
       action,
       issueIds: filteredIssues.map(i => i.id),
       count: filteredIssues.length,
       alreadyInStatus: filteredIssues.filter(i => i.status === target).length,
+      summary: summarizeBulk(filteredIssues.filter(i => i.status !== target)),
     });
   }
+
+  const bulkApproveBlock = useMemo(() => bulkApprovalBlock(filteredIssues), [filteredIssues]);
 
   async function applyBulkDecision(request, note) {
     const runId = reconciliationRun?.id;
@@ -3624,7 +3696,8 @@ export default function Comparison() {
                         <button
                           type="button"
                           onClick={() => handleBulkAction('approve')}
-                          disabled={loadingBulk || filteredIssues.every(i => i.status === 'approved')}
+                          disabled={loadingBulk || !!bulkApproveBlock || filteredIssues.every(i => i.status === 'approved')}
+                          title={bulkApproveBlock || undefined}
                           className={`${bulkButton} border-emerald-200 text-emerald-700 hover:bg-emerald-50`}
                         >
                           Approve
@@ -3654,6 +3727,11 @@ export default function Comparison() {
                           >
                             Reopen
                           </button>
+                        )}
+                        {bulkApproveBlock && (
+                          <span className="basis-full text-right text-[11px] text-slate-400">
+                            To approve in bulk, search for one field (e.g. Basic Salary) or one employee.
+                          </span>
                         )}
                       </div>
                     )}

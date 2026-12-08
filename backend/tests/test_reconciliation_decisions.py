@@ -115,7 +115,7 @@ def test_decisions_do_not_leak_between_unrelated_file_pairs():
 def test_the_full_audit_trail_is_kept_beyond_the_recent_entries():
     differences = [(f"E{n}", "Basic Salary", 1000.0, 1000.0 + n) for n in range(1, 81)]
     run = _run(differences)
-    ReconciliationService.apply_bulk_issue_action(run["id"], [i["id"] for i in run["issues"]], "approve", "Ama")
+    ReconciliationService.apply_bulk_issue_action(run["id"], [i["id"] for i in run["issues"]], "approve", "Ama", "Annual raise")
 
     refreshed = ReconciliationService.get_run(run["id"])
     trail = ReconciliationService.get_audit_trail(run["id"])
@@ -245,3 +245,37 @@ def test_investigation_uses_the_run_tolerance(monkeypatch):
     # Runs saved before the tolerance was stored fall back to their issues' threshold.
     assert bundle_for(threshold=0.05)["tolerance"] == 0.05
     assert bundle_for()["tolerance"] == 0.01
+
+
+def test_bulk_approval_needs_a_reason():
+    run = _run(BASE)
+    basic = [_issue(run, "E1", "Basic Salary")["id"], _issue(run, "E2", "Basic Salary")["id"]]
+    with pytest.raises(ValueError, match="reason is required"):
+        ReconciliationService.apply_bulk_issue_action(run["id"], basic, "approve", "Ama")
+    after = ReconciliationService.apply_bulk_issue_action(run["id"], basic, "approve", "Ama", "Annual raise")
+    assert after["status_counts"]["approved"] == 2
+    assert {_issue(after, e, "Basic Salary")["decision_note"] for e in ("E1", "E2")} == {"Annual raise"}
+
+
+def test_bulk_approval_covers_one_field_or_one_employee():
+    run = _run(BASE + [("E1", "Rent Allowance", 500.0, 600.0)])
+    everything = [i["id"] for i in run["issues"]]
+    with pytest.raises(ValueError, match="one field or one employee"):
+        ReconciliationService.apply_bulk_issue_action(run["id"], everything, "approve", "Ama", "All fine")
+    assert ReconciliationService.get_run(run["id"])["status_counts"].get("approved", 0) == 0
+
+    # One employee across fields (a promotion) is allowed.
+    e1 = [i["id"] for i in run["issues"] if i["employee_id"] == "E1"]
+    after = ReconciliationService.apply_bulk_issue_action(run["id"], e1, "approve", "Ama", "Promotion")
+    assert after["status_counts"]["approved"] == 2
+
+
+def test_other_bulk_actions_and_single_approvals_are_unchanged():
+    run = _run(BASE)
+    everything = [i["id"] for i in run["issues"]]
+    after = ReconciliationService.apply_bulk_issue_action(run["id"], everything, "ignore", "Ama")
+    assert after["status_counts"]["ignored"] == 3
+    after = ReconciliationService.apply_bulk_issue_action(run["id"], everything, "reopen", "Ama")
+    one = [_issue(after, "E3", "Rent Allowance")["id"]]
+    after = ReconciliationService.apply_bulk_issue_action(run["id"], one, "approve", "Ama")
+    assert after["status_counts"]["approved"] == 1
