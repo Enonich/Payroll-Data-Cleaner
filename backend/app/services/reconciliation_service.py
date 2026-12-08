@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 import re
 import uuid
+from collections import Counter
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -14,7 +15,9 @@ import pandas as pd
 
 from app.services.db_service import DBService
 from app.services.file_service import FileService
-from app.services.payroll_components import compare_groups, definitions_lookup, issue_type_for_field, trace_breakdown
+from app.services.payroll_components import (
+    MONEY_TOLERANCE, compare_groups, definitions_lookup, issue_type_for_field, trace_breakdown,
+)
 
 
 VALID_ISSUE_STATUSES = {"open", "approved", "rejected", "ignored"}
@@ -380,6 +383,7 @@ class ReconciliationService:
         include_presence_issues: bool = True,
         column_pairs: Optional[List[Dict[str, Any]]] = None,
         id_columns: Optional[Dict[str, Optional[str]]] = None,
+        tolerance: Optional[float] = None,
     ) -> Dict[str, Any]:
         run_id = str(uuid.uuid4())
         now = cls._now()
@@ -405,6 +409,8 @@ class ReconciliationService:
             # the ones that differed, and find employees by the ID columns the audit used.
             "column_pairs": column_pairs or [],
             "id_columns": id_columns or {},
+            # The audit's numeric tolerance, so investigations treat small differences the same way.
+            "tolerance": tolerance,
         }
 
         DBService.execute(
@@ -645,6 +651,7 @@ class ReconciliationService:
         ]
         file1_row = file1_rows[0] if file1_rows else None
         file2_row = file2_rows[0] if file2_rows else None
+        tolerance = cls._run_tolerance(run, issues)
 
         bundle = {
             "run_id": run_id,
@@ -657,7 +664,8 @@ class ReconciliationService:
             "file1_diff_columns": sorted(file1_diff_columns),
             "file2_diff_columns": sorted(file2_diff_columns),
             "issues": issues,
-            "components": compare_groups(file1_row, file2_row, known_pairs, definitions),
+            "tolerance": tolerance,
+            "components": compare_groups(file1_row, file2_row, known_pairs, definitions, tolerance),
             "issue_groups": sorted({
                 group for group in (ISSUE_TYPE_GROUP.get(issue.get("issue_type")) for issue in issues) if group
             }),
@@ -665,9 +673,23 @@ class ReconciliationService:
         if breakdown_file_id:
             bundle["breakdown"] = cls._trace_employee_breakdown(
                 breakdown_file_id, breakdown_id_col, file1_targets, file1_row, file2_row,
-                run["file1_label"], run["file2_label"], definitions,
+                run["file1_label"], run["file2_label"], definitions, tolerance,
             )
         return bundle
+
+    @staticmethod
+    def _run_tolerance(run: Dict[str, Any], issues: List[Dict[str, Any]]) -> float:
+        """The audit's numeric tolerance. Runs saved before it was stored fall back to the
+        threshold most of their amount issues were checked against."""
+        stored = (run.get("summary") or {}).get("tolerance")
+        if isinstance(stored, (int, float)) and stored >= 0:
+            return float(stored)
+        thresholds = Counter(
+            float(source["threshold"])
+            for source in ((issue.get("source") or {}) for issue in issues)
+            if isinstance(source.get("threshold"), (int, float))
+        )
+        return thresholds.most_common(1)[0][0] if thresholds else MONEY_TOLERANCE
 
     @classmethod
     def _employee_id_column(cls, df: Optional[pd.DataFrame], stored: Optional[str], targets: set) -> Optional[str]:
@@ -703,6 +725,7 @@ class ReconciliationService:
         file1_label: str,
         file2_label: str,
         definitions: Dict[str, str],
+        tolerance: float = MONEY_TOLERANCE,
     ) -> Dict[str, Any]:
         df = FileService.get_dataframe(breakdown_file_id)
         if df is None:
@@ -715,7 +738,7 @@ class ReconciliationService:
         if matches.empty:
             return {"found": False, "id_column": str(id_col), "error": "This employee is not in the breakdown file."}
         breakdown_row = cls._json_safe_row(matches.iloc[0].to_dict())
-        trace = trace_breakdown(breakdown_row, file1_row, file2_row, file1_label, file2_label, definitions)
+        trace = trace_breakdown(breakdown_row, file1_row, file2_row, file1_label, file2_label, definitions, tolerance)
         trace["id_column"] = str(id_col)
         trace["row"] = breakdown_row
         trace["duplicate_rows"] = int(len(matches) - 1)

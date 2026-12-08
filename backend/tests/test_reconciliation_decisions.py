@@ -209,3 +209,39 @@ def test_breakdown_reports_an_employee_it_does_not_contain(monkeypatch):
     )
     breakdown = ReconciliationService.get_employee_bundle(run["id"], "E1", "bd")["breakdown"]
     assert breakdown["found"] is False and "not in the breakdown" in breakdown["error"]
+
+
+def test_investigation_uses_the_run_tolerance(monkeypatch):
+    from app.services.file_service import FileService
+
+    frames = {
+        "f1": pd.DataFrame([{"Staff ID": "E1", "Rent Allow.": 1000.00, "Fuel": 500.03, "Total Allowance": 1500.03}]),
+        "f2": pd.DataFrame([{"Staff ID": "E1", "Rent Allow.": 1000.00, "Fuel": 500.00, "Total Allowance": 1500.00}]),
+    }
+    monkeypatch.setattr(FileService, "get_dataframe", staticmethod(lambda file_id: frames.get(file_id)))
+
+    def bundle_for(threshold=None, **kwargs):
+        result = _result([("E1", "Total Allowance", 1500.03, 1500.00)])
+        if threshold is not None:
+            result["mismatches_df"]["threshold"] = threshold
+        run = ReconciliationService.create_run_from_employee_data_result(
+            "f1", "f2", "EBITS.xlsx", "MAY.xlsx",
+            result,
+            include_presence_issues=False,
+            id_columns={"file1": "Staff ID", "file2": "Staff ID"},
+            **kwargs,
+        )
+        return ReconciliationService.get_employee_bundle(run["id"], "E1")
+
+    loose = bundle_for(tolerance=0.05)
+    assert loose["tolerance"] == 0.05
+    fuel = [r for r in loose["components"]["allowances"]["rows"] if r["file1_column"] == "Fuel"][0]
+    assert fuel["difference"] == -0.03 and fuel["differs"] is False
+
+    strict = bundle_for(tolerance=0.01)
+    fuel = [r for r in strict["components"]["allowances"]["rows"] if r["file1_column"] == "Fuel"][0]
+    assert fuel["differs"] is True
+
+    # Runs saved before the tolerance was stored fall back to their issues' threshold.
+    assert bundle_for(threshold=0.05)["tolerance"] == 0.05
+    assert bundle_for()["tolerance"] == 0.01

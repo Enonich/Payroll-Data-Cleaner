@@ -124,3 +124,24 @@ def test_breakdown_with_plain_item_names_and_a_bare_total_column():
 ])
 def test_exceeds_tolerance_counts_whole_cents(difference, tolerance, expected):
     assert P.exceeds_tolerance(difference, tolerance) is expected
+
+
+def test_component_checks_follow_the_given_tolerance():
+    file1 = {"Staff ID": "E1", "Rent Allow.": 1000.00, "Fuel": 500.03, "Total Allowance": 1500.00}
+    file2 = {"Staff ID": "E1", "Rent Allow.": 1000.00, "Fuel": 500.00, "Total Allowance": 1500.00}
+    breakdown = {"Staff ID": "E1", "Rent": 1000.00, "Fuel": 500.03}
+
+    strict = P.compare_groups(file1, file2, tolerance=0.01)["allowances"]
+    assert strict["file1"]["adds_up"] is False      # 1500.03 vs 1500.00
+    assert [r["differs"] for r in strict["rows"] if r["file1_column"] == "Fuel"] == [True]
+
+    loose = P.compare_groups(file1, file2, tolerance=0.05)["allowances"]
+    assert loose["file1"]["adds_up"] is True
+    assert [r["differs"] for r in loose["rows"] if r["file1_column"] == "Fuel"] == [False]
+    assert loose["total_differs"] is False
+
+    strict_trace = P.trace_breakdown(breakdown, file1, file2, "EBITS", "MAY SAL", tolerance=0.01)["allowances"]
+    assert any(f.startswith("Fuel:") for f in strict_trace["findings"])
+    loose_trace = P.trace_breakdown(breakdown, file1, file2, "EBITS", "MAY SAL", tolerance=0.05)["allowances"]
+    assert loose_trace["agrees_with_file1"] is True
+    assert not any(f.startswith("Fuel:") for f in loose_trace["findings"])

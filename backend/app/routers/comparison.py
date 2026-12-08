@@ -454,6 +454,7 @@ async def compare_employee_data(request: EmployeeDataComparisonRequest):
                     if m.get("file1") and m.get("file2")
                 ],
                 id_columns={"file1": request.id_col1, "file2": request.id_col2},
+                tolerance=request.tolerance,
             )
             reconciliation_payload = {
                 "id": reconciliation_run["id"],

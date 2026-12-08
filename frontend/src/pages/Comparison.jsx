@@ -1231,10 +1231,15 @@ function ComponentComparison({ data, focusGroup, hasBreakdown }) {
     else if (item.breakdown_column) breakdownOnly.push(item);
   }
 
+  // The audit's tolerance: smaller differences are shown, but greyed like no difference.
+  const tolerance = Number.isFinite(Number(data.tolerance)) ? Number(data.tolerance) : DEFAULT_TOLERANCE;
   const amount = value => (value === null || value === undefined ? '—' : formatCurrency(value));
   const diffCell = value => {
     if (value === null || value === undefined) return <span className="text-slate-300">—</span>;
     if (Math.abs(value) < 0.005) return <span className="text-slate-400">0.00</span>;
+    if (!exceedsTolerance(value, tolerance)) {
+      return <span className="text-slate-400" title={`Within the ${formatCurrency(tolerance)} tolerance`}>{value > 0 ? '+' : ''}{formatCurrency(value)}</span>;
+    }
     return <span className={value > 0 ? 'text-emerald-700 font-semibold' : 'text-rose-700 font-semibold'}>{value > 0 ? '+' : ''}{formatCurrency(value)}</span>;
   };
   const addsUpNote = (side, name) => side?.adds_up === false && side.stated_total && (
@@ -1279,7 +1284,7 @@ function ComponentComparison({ data, focusGroup, hasBreakdown }) {
                 ? `${row.file1_column.trim()} / ${row.file2_column.trim()}`
                 : (row.file1_column || row.file2_column || '').trim();
               const bd = row.file2_column ? breakdownByFile2.get(row.file2_column) : null;
-              const bdDiffers = bd && Math.abs(bd.difference) > 0.005 && !bd.is_subtotal;
+              const bdDiffers = bd && exceedsTolerance(bd.difference, tolerance) && !bd.is_subtotal;
               return (
                 <tr key={index} className={row.is_subtotal ? 'text-slate-400' : ''}>
                   <td className="px-4 py-1.5">
