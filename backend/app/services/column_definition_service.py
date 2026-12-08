@@ -14,14 +14,19 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-_DEFINITIONS_PATH = Path(__file__).resolve().parent.parent / "column_definitions.json"
+from app.config import COLUMN_DEFINITIONS_PATH, DEFAULT_COLUMN_DEFINITIONS_PATH
+
+_DEFINITIONS_PATH = COLUMN_DEFINITIONS_PATH
 
 
 def get_definitions() -> Dict[str, Any]:
-    """Load and return the full column definitions file."""
-    if _DEFINITIONS_PATH.exists():
-        with _DEFINITIONS_PATH.open("r", encoding="utf-8") as f:
-            return json.load(f)
+    """Load and return the full column definitions file.
+
+    Falls back to the copy shipped with the code until the first edit is saved."""
+    for path in (_DEFINITIONS_PATH, DEFAULT_COLUMN_DEFINITIONS_PATH):
+        if path.exists():
+            with path.open("r", encoding="utf-8") as f:
+                return json.load(f)
     return {"version": "1.0", "entries": []}
 
 

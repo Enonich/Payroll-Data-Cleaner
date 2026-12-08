@@ -1,0 +1,21 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# New > Blueprint in the Render dashboard, then pick this repository.
+services:
+  - type: web
+    name: payroll-data-cleaner
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    # Free plan: no persistent disk, so uploads, exports and audit history are
+    # wiped whenever the service restarts, redeploys or spins down when idle.
+    # For lasting data, move to a paid plan, add a disk and set DATA_DIR to its
+    # mount path (e.g. /var/data).
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      # Sign-in for the hosted app. Render asks for the password when the Blueprint
+      # is created; it is never stored in this file.
+      - key: APP_USERNAME
+        value: admin
+      - key: APP_PASSWORD
+        sync: false

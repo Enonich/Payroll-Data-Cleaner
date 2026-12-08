@@ -8,13 +8,13 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, List, Optional
 
-from app.config import BASE_DIR
+from app.config import DB_PATH
 
 
 class DBService:
     """Simple SQLite wrapper for template and job persistence."""
 
-    _db_path = BASE_DIR / "app_data.db"
+    _db_path = DB_PATH
     _init_lock = Lock()
     _initialized = False
 

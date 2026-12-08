@@ -182,6 +182,52 @@ cd frontend
 npm run build
 ```
 
+When `frontend/dist` exists, the backend serves the built app itself, so
+`uvicorn app.main:app` on its own gives you the whole application on one port.
+
+## Deploying to Render
+
+The repository includes a `Dockerfile` and a `render.yaml` Blueprint. The image
+builds the React app and runs the FastAPI backend, which serves both the API and
+the frontend from a single web service.
+
+1. Push the repository to GitHub (or GitLab).
+2. In the Render dashboard choose **New > Blueprint** and select the repository.
+3. Enter a value for `APP_PASSWORD` when Render asks. It becomes the sign-in
+   password (username `admin` unless you change `APP_USERNAME`).
+4. Deploy. Render checks `/health` to know the service is up.
+
+The Blueprint uses Render's **free** plan, which has no persistent disk.
+Uploads, exports, audit history and edited column definitions are wiped
+whenever the service restarts, redeploys, or spins down after about 15 minutes
+without traffic. The first visit after a spin-down takes up to a minute while
+the service wakes up.
+
+To keep data, switch to a paid plan, add a disk in `render.yaml` and set
+`DATA_DIR` to its mount path (for example `/var/data`).
+
+Keep the service on a single instance and a single worker. Uploaded files are
+cached in memory per process, and SQLite on a disk does not support several
+instances.
+
+### Environment variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATA_DIR` | `backend/` | Folder for uploads, exports, the database and edited column definitions |
+| `APP_PASSWORD` | empty (no sign-in) | When set, every page and API call except `/health` asks for a username and password |
+| `APP_USERNAME` | `admin` | Username for the sign-in above |
+| `CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173` | Comma-separated origins allowed to call the API from another domain |
+| `FRONTEND_DIST` | `frontend/dist` | Built frontend to serve; ignored if the folder does not exist |
+| `SSF_EMPLOYEE_RATE`, `PF_EMPLOYEE_RATE`, `PAYE_BANDS_JSON`, ... | Ghana 2024 rates | Statutory rates; see `backend/app/config.py` |
+
+To try the production image locally:
+
+```bash
+docker build -t payroll-data-cleaner .
+docker run -p 8000:8000 -e DATA_DIR=/var/data -v payroll-data:/var/data -e APP_PASSWORD=change-me payroll-data-cleaner
+```
+
 ## License
 
 MIT License

@@ -5,16 +5,49 @@ import json as _json
 import os
 from pathlib import Path
 
-# Base directory
+# Base directory (backend/)
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Upload directory for temporary file storage
-UPLOAD_DIR = BASE_DIR / "uploads"
+# Where uploads, exports, the SQLite database and edited column definitions live.
+# Defaults to backend/ for local use; on a host such as Render point DATA_DIR at a
+# persistent disk (e.g. /var/data) so data survives restarts and deploys.
+_data_dir_env = os.getenv("DATA_DIR", "").strip()
+DATA_DIR = Path(_data_dir_env).resolve() if _data_dir_env else BASE_DIR
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+# Upload directory for uploaded payroll files
+UPLOAD_DIR = DATA_DIR / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
 
 # Export directory for generated files
-EXPORT_DIR = BASE_DIR / "exports"
+EXPORT_DIR = DATA_DIR / "exports"
 EXPORT_DIR.mkdir(exist_ok=True)
+
+# SQLite database for templates, jobs and reconciliation runs
+DB_PATH = DATA_DIR / "app_data.db"
+
+# Column definitions: the copy shipped with the code is the default. With DATA_DIR set,
+# edits are saved on the data disk instead, so a redeploy does not discard them.
+DEFAULT_COLUMN_DEFINITIONS_PATH = BASE_DIR / "app" / "column_definitions.json"
+COLUMN_DEFINITIONS_PATH = (
+    DATA_DIR / "column_definitions.json" if _data_dir_env else DEFAULT_COLUMN_DEFINITIONS_PATH
+)
+
+# Browser origins allowed to call the API from another domain (comma-separated).
+# Not needed when the API serves the built frontend itself, as it does on Render.
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(",")
+    if origin.strip()
+]
+
+# Optional sign-in for a hosted copy. When APP_PASSWORD is set, every request except
+# /health must carry these credentials (the browser shows its own sign-in prompt).
+APP_USERNAME = os.getenv("APP_USERNAME", "admin").strip() or "admin"
+APP_PASSWORD = os.getenv("APP_PASSWORD", "")
+
+# Built React app (frontend/dist). Served by the API when it exists.
+FRONTEND_DIST = Path(os.getenv("FRONTEND_DIST", str(BASE_DIR.parent / "frontend" / "dist"))).resolve()
 
 # Maximum file size (50MB)
 MAX_FILE_SIZE = 50 * 1024 * 1024
