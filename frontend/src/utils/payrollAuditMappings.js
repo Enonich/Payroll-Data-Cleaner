@@ -1,4 +1,4 @@
-import { findBestColumn, scoreColumnMatch } from './columnMatching.js';
+import { MIN_MATCH_SCORE, scoreColumnMatch } from './columnMatching.js';
 
 export const PAYROLL_FIELD_CATALOG = [
   { label: 'Name',             aliases: ['name', 'employee name', 'fullname', 'full name'],                                    type: 'text',     category: 'identity'   },
@@ -42,32 +42,72 @@ export function inferPayrollMappingsForType(columns1, columns2, type = 'full', c
     return false;
   });
 
-  for (const field of filtered) {
-    const col1 = findBestColumn(columns1, field.aliases, used1, field.type);
-    const col2 = findBestColumn(columns2, field.aliases, used2, field.type);
-    if (col1 && col2) {
-      used1.add(col1);
-      used2.add(col2);
-      mappings.push({ file1: col1, file2: col2, label: field.label, type: field.type, category: field.category });
+  const scoredColumns = (columns, field) => columns
+    .map((column, index) => ({ column, index, score: scoreColumnMatch(column, field.aliases, field.type) }))
+    .filter(entry => entry.score >= MIN_MATCH_SCORE);
+
+  // Score every (field, file 1 column, file 2 column) candidate, then assign the strongest
+  // first, so a column goes to the field it fits best rather than the first field to ask.
+  const candidates = [];
+  filtered.forEach((field, fieldIndex) => {
+    const scored1 = scoredColumns(columns1, field);
+    if (!scored1.length) return;
+    const scored2 = scoredColumns(columns2, field);
+    for (const a of scored1) {
+      for (const b of scored2) {
+        candidates.push({ field, fieldIndex, a, b, score: a.score + b.score });
+      }
     }
+  });
+  candidates.sort((x, y) =>
+    y.score - x.score || x.fieldIndex - y.fieldIndex || x.a.index - y.a.index || x.b.index - y.b.index
+  );
+
+  const usedFields = new Set();
+  for (const { field, fieldIndex, a, b } of candidates) {
+    if (usedFields.has(fieldIndex) || used1.has(a.column) || used2.has(b.column)) continue;
+    usedFields.add(fieldIndex);
+    used1.add(a.column);
+    used2.add(b.column);
+    mappings.push({
+      fieldIndex,
+      mapping: { file1: a.column, file2: b.column, label: field.label, type: field.type, category: field.category },
+    });
   }
-  return mappings;
+  return mappings.sort((x, y) => x.fieldIndex - y.fieldIndex).map(entry => entry.mapping);
 }
 
-// Merge API-loaded column definition entries with the base catalog.
-// API entries whose label already exists in the base catalog are skipped.
+// Merge API-loaded column definition entries with the base catalog. An API entry whose label
+// already exists in the base catalog contributes its aliases to that entry instead of being dropped.
 export function buildMergedCatalog(apiEntries) {
-  const base = PAYROLL_FIELD_CATALOG;
-  const baseLabels = new Set(base.map(e => e.label.toLowerCase()));
-  const extras = (apiEntries || [])
-    .filter(e => !baseLabels.has((e.label || '').toLowerCase()))
-    .map(e => ({
-      label: e.label,
-      aliases: Array.isArray(e.aliases) ? e.aliases : [],
+  const merged = PAYROLL_FIELD_CATALOG.map(entry => ({ ...entry, aliases: [...entry.aliases] }));
+  const byLabel = new Map(merged.map(entry => [entry.label.toLowerCase(), entry]));
+
+  for (const e of apiEntries || []) {
+    const label = String(e.label || '').trim();
+    if (!label) continue;
+    const aliases = Array.isArray(e.aliases) ? e.aliases : [];
+    const existing = byLabel.get(label.toLowerCase());
+    if (existing) {
+      const known = new Set(existing.aliases.map(alias => alias.toLowerCase()));
+      for (const alias of aliases) {
+        if (!known.has(String(alias).toLowerCase())) {
+          known.add(String(alias).toLowerCase());
+          existing.aliases.push(alias);
+        }
+      }
+      continue;
+    }
+    const entry = {
+      label,
+      aliases,
       type: e.type || 'currency',
       category: e.category || 'allowances',
-    }));
-  return [...base, ...extras];
+    };
+    merged.push(entry);
+    byLabel.set(label.toLowerCase(), entry);
+  }
+  return merged;
 }
 
 // Find columns in both files that were NOT matched by any catalog entry.
@@ -92,7 +132,7 @@ export function computeUndetectedColumns(cols1, cols2, currentMappings, idCol1, 
       const score = scoreColumnMatch(col1, [col2]);
       if (score > bestScore) { bestScore = score; bestMatch = col2; }
     }
-    if (bestMatch && bestScore >= 40) {
+    if (bestMatch && bestScore >= MIN_MATCH_SCORE) {
       used2.add(bestMatch);
       pairs.push({ col1, col2: bestMatch, label: col1, category: 'allowances', include: false });
     } else {

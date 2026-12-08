@@ -44,6 +44,7 @@ const toneClasses = {
 function inferIdColumn(columns) {
   const preferred = [
     ['employee id', 'employeeid', 'emp id', 'empid', 'staff id', 'staffid'],
+    ['staff no', 'staff number', 'employee no', 'employee number', 'emp no'],
     ['id'],
   ];
 
@@ -55,7 +56,7 @@ function inferIdColumn(columns) {
 }
 
 function inferNameColumn(columns) {
-  return findBestColumn(columns, ['name', 'employee name', 'fullname', 'full name']);
+  return findBestColumn(columns, ['name', 'employee name', 'fullname', 'full name', 'staff name', 'name of employee']);
 }
 
 function inferFieldType(col1, col2, label) {
