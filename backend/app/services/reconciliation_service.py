@@ -14,6 +14,7 @@ import pandas as pd
 
 from app.services.db_service import DBService
 from app.services.file_service import FileService
+from app.services.payroll_components import issue_type_for_field
 
 
 VALID_ISSUE_STATUSES = {"open", "approved", "rejected", "ignored"}
@@ -23,6 +24,11 @@ RECENT_AUDIT_LIMIT = 50
 DEFAULT_ACTOR = "Payroll Officer"
 MAX_ACTOR_LENGTH = 80
 MAX_NOTE_LENGTH = 1000
+FIELD_ISSUE_TYPES = {
+    "field_mismatch", "rank_change", "branch_change", "basic_salary_change", "annual_salary_change",
+    "take_home_change", "statutory_deduction_change", "non_statutory_deduction_change",
+    "deduction_change", "allowance_change", "salary_change",
+}
 
 
 class ReconciliationService:
@@ -118,10 +124,17 @@ class ReconciliationService:
 
     @staticmethod
     def _parse_issue(row: Dict[str, Any]) -> Dict[str, Any]:
+        source = DBService.loads_json(row.get("source_json", "{}"), {})
+        issue_type = row["issue_type"]
+        # Field differences are re-labelled with the current rules when read, so runs saved
+        # before a classification fix still filter correctly. Name links, presence and
+        # identity issues keep their stored type.
+        if issue_type in FIELD_ISSUE_TYPES and source.get("field") and source.get("matching_method") not in ("unique_name_match", "fuzzy_name_match"):
+            issue_type = issue_type_for_field(source.get("field"), source.get("category"))
         return {
             "id": row["id"],
             "run_id": row["run_id"],
-            "issue_type": row["issue_type"],
+            "issue_type": issue_type,
             "status": row["status"],
             "employee_id": row.get("employee_id"),
             "employee_name": row.get("employee_name"),
@@ -132,7 +145,7 @@ class ReconciliationService:
             "confidence": row["confidence"],
             "suggested_action": row["suggested_action"],
             "explanation": row["explanation"],
-            "source": DBService.loads_json(row.get("source_json", "{}"), {}),
+            "source": source,
             "decision_note": row.get("decision_note"),
             "decided_by": row.get("decided_by"),
             "decided_at": row.get("decided_at"),
@@ -142,14 +155,14 @@ class ReconciliationService:
 
     @staticmethod
     def _issue_fingerprint(issue: Dict[str, Any]) -> tuple:
-        """Identity of a finding across runs: same kind of issue, same employee, same field,
-        same values. A decision only carries over when all of these are unchanged, so a value
-        that changed since the decision is reviewed again."""
+        """Identity of a finding across runs: same employee, same field, same values. A decision
+        only carries over when all of these are unchanged, so a value that changed since the
+        decision is reviewed again. The issue type is left out on purpose: it is derived from
+        the field, and a better classification must not drop earlier decisions."""
         def norm(value: Any) -> str:
             return re.sub(r"\s+", " ", str(value if value is not None else "")).strip().lower()
 
         return (
-            norm(issue.get("issue_type")),
             norm(issue.get("employee_id")),
             norm(issue.get("field")),
             norm(issue.get("old_value")),
@@ -189,94 +202,60 @@ class ReconciliationService:
     @classmethod
     def _classify_field_issue(cls, row: Dict[str, Any], employee_fields: Dict[str, set], file1_label: str = "File 1", file2_label: str = "File 2") -> Dict[str, Any]:
         field = str(row.get("field") or "").strip()
-        field_key = field.lower()
         employee_id = cls._string_value(row.get("employee_id"))
         difference = row.get("difference")
         try:
             numeric_difference = float(difference) if difference is not None else None
         except (TypeError, ValueError):
             numeric_difference = None
-
-        issue_type = "field_mismatch"
-        suggested_action = f"Review field change between {file1_label} and {file2_label}"
-        explanation = f"{field or 'Field'} differs between {file1_label} and {file2_label}."
-        category = str(row.get("category") or "").lower()
+        changed_by = f"{field} changed by {numeric_difference:,.2f}." if numeric_difference is not None else None
+        rank_hint = (
+            f" Possible reason: rank or grade changed in {file1_label}/{file2_label}."
+            if employee_fields.get(employee_id or "", set()).intersection({"rank_change", "grade_change"})
+            else ""
+        )
 
         if row.get("matching_method") in ("unique_name_match", "fuzzy_name_match") and field == "Employee ID":
-            suggested_action = "Confirm the employee ID update before approving payroll changes"
             if row.get("matching_method") == "fuzzy_name_match":
-                suggested_action = (
-                    "Confirm these are the same employee, then correct the ID and name spelling"
-                )
-                explanation = (
-                    f"Records were linked by a similar name ({row.get('name_match_score')}% match: "
-                    f"{row.get('name_match_reason')}): '{row.get('file1_name')}' in {file1_label} and "
-                    f"'{row.get('file2_name')}' in {file2_label}, with different IDs."
-                )
-            else:
-                explanation = (
+                return {
+                    "issue_type": "field_mismatch",
+                    "suggested_action": "Confirm these are the same employee, then correct the ID and name spelling",
+                    "explanation": (
+                        f"Records were linked by a similar name ({row.get('name_match_score')}% match: "
+                        f"{row.get('name_match_reason')}): '{row.get('file1_name')}' in {file1_label} and "
+                        f"'{row.get('file2_name')}' in {file2_label}, with different IDs."
+                    ),
+                    "difference": numeric_difference,
+                }
+            return {
+                "issue_type": "field_mismatch",
+                "suggested_action": "Confirm the employee ID update before approving payroll changes",
+                "explanation": (
                     "Records were linked by a unique normalized employee name, despite a different "
                     f"ID in {file1_label} and {file2_label}."
-                )
-        elif any(token in field_key for token in ["rank", "grade", "level"]):
-            issue_type = "rank_change"
-            suggested_action = f"Approve {file1_label} rank update if promotion/grade change is valid"
-            explanation = f"Rank changed from {row.get('file1_value')} (in {file1_label}) to {row.get('file2_value')} (in {file2_label})."
-        elif any(token in field_key for token in ["branch", "location", "office"]):
-            issue_type = "branch_change"
-            suggested_action = f"Approve {file1_label} branch update if transfer is valid"
-            explanation = f"Branch changed from {row.get('file1_value')} (in {file1_label}) to {row.get('file2_value')} (in {file2_label})."
-        elif any(token in field_key for token in ["basic salary", "basic pay", "monthly salary", "monthly basic", "basic"]):
-            issue_type = "basic_salary_change"
-            suggested_action = f"Approve {file1_label} basic salary update if authorized"
-            if numeric_difference is not None:
-                explanation = f"{field} changed by {numeric_difference:,.2f}."
-            employee_known_fields = employee_fields.get(employee_id or "", set())
-            if employee_known_fields.intersection({"rank_change", "grade_change"}):
-                explanation += f" Possible reason: rank or grade changed in {file1_label}/{file2_label}."
-        elif any(token in field_key for token in ["annual salary", "annual pay", "yearly salary", "yearly pay", "annual", "yearly"]):
-            issue_type = "annual_salary_change"
-            suggested_action = f"Approve {file1_label} annual salary update if authorized"
-            if numeric_difference is not None:
-                explanation = f"{field} changed by {numeric_difference:,.2f}."
-        elif any(token in field_key for token in ["take home", "takehome", "net pay", "net salary"]):
-            issue_type = "take_home_change"
-            suggested_action = f"Review take home pay change in {file2_label}"
-            if numeric_difference is not None:
-                explanation = f"{field} changed by {numeric_difference:,.2f}."
-        elif category == "statutory_deductions":
-            issue_type = "statutory_deduction_change"
-            suggested_action = f"Review statutory deduction change in {file2_label}"
-            if numeric_difference is not None:
-                explanation = f"{field} changed by {numeric_difference:,.2f}."
-        elif category == "non_statutory_deductions":
-            issue_type = "non_statutory_deduction_change"
-            suggested_action = f"Review non-statutory deduction change in {file2_label}"
-            if numeric_difference is not None:
-                explanation = f"{field} changed by {numeric_difference:,.2f}."
-        elif any(token in field_key for token in ["allowance", "ssf", "pf"]):
-            issue_type = "allowance_change"
-            suggested_action = f"Review allowance change in {file2_label}"
-            if numeric_difference is not None:
-                explanation = f"{field} changed by {numeric_difference:,.2f}."
-        elif any(token in field_key for token in ["deduction", "tax", "levy"]):
-            issue_type = "deduction_change"
-            suggested_action = f"Review deduction change in {file2_label}"
-            if numeric_difference is not None:
-                explanation = f"{field} changed by {numeric_difference:,.2f}."
-        elif any(token in field_key for token in ["salary", "gross", "pay"]):
-            issue_type = "salary_change"
-            suggested_action = f"Approve {file1_label} salary update if authorized"
-            if numeric_difference is not None:
-                explanation = f"{field} changed by {numeric_difference:,.2f}."
-            employee_known_fields = employee_fields.get(employee_id or "", set())
-            if employee_known_fields.intersection({"rank_change", "grade_change"}):
-                explanation += f" Possible reason: rank or grade changed in {file1_label}/{file2_label}."
+                ),
+                "difference": numeric_difference,
+            }
 
+        issue_type = issue_type_for_field(field, row.get("category"))
+        changed_values = f"from {row.get('file1_value')} (in {file1_label}) to {row.get('file2_value')} (in {file2_label})."
+        text = {
+            "rank_change": (f"Approve {file1_label} rank update if promotion/grade change is valid", f"Rank changed {changed_values}"),
+            "branch_change": (f"Approve {file1_label} branch update if transfer is valid", f"Branch changed {changed_values}"),
+            "basic_salary_change": (f"Approve {file1_label} basic salary update if authorized", (changed_by or "") + rank_hint),
+            "annual_salary_change": (f"Approve {file1_label} annual salary update if authorized", changed_by),
+            "take_home_change": (f"Review take home pay change in {file2_label}", changed_by),
+            "statutory_deduction_change": (f"Review statutory deduction change in {file2_label}", changed_by),
+            "non_statutory_deduction_change": (f"Review non-statutory deduction change in {file2_label}", changed_by),
+            "deduction_change": (f"Review deduction change in {file2_label}", changed_by),
+            "allowance_change": (f"Review allowance change in {file2_label}", changed_by),
+            "salary_change": (f"Approve {file1_label} salary update if authorized", (changed_by or "") + rank_hint),
+        }.get(issue_type)
+        suggested_action, explanation = text if text else (None, None)
         return {
             "issue_type": issue_type,
-            "suggested_action": suggested_action,
-            "explanation": explanation,
+            "suggested_action": suggested_action or f"Review field change between {file1_label} and {file2_label}",
+            "explanation": (explanation or "").strip() or f"{field or 'Field'} differs between {file1_label} and {file2_label}.",
             "difference": numeric_difference,
         }
 

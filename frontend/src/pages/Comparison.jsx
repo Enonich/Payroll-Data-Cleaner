@@ -1107,6 +1107,52 @@ function EmployeeRowTable({ label, row }) {
   );
 }
 
+// Issue type filter. "All …" options cover every type in their group, so "All deductions"
+// includes statutory, non-statutory and unspecified deduction changes.
+const DEDUCTION_TYPES = ['statutory_deduction_change', 'non_statutory_deduction_change', 'deduction_change'];
+const PAY_TYPES = ['basic_salary_change', 'annual_salary_change', 'take_home_change', 'salary_change'];
+const ISSUE_TYPE_FILTER_GROUPS = [
+  { label: 'Allowances', options: [{ value: 'allowance_change', label: 'Allowance changes', types: ['allowance_change'] }] },
+  {
+    label: 'Deductions',
+    options: [
+      { value: 'group:deductions', label: 'All deductions', types: DEDUCTION_TYPES },
+      { value: 'statutory_deduction_change', label: 'Statutory (SSF, tier 2, income tax)', types: ['statutory_deduction_change'] },
+      { value: 'non_statutory_deduction_change', label: 'Non-statutory (PF, loans, welfare)', types: ['non_statutory_deduction_change'] },
+      { value: 'deduction_change', label: 'Other deductions and totals', types: ['deduction_change'] },
+    ],
+  },
+  {
+    label: 'Pay',
+    options: [
+      { value: 'group:pay', label: 'All pay changes', types: PAY_TYPES },
+      { value: 'basic_salary_change', label: 'Basic salary', types: ['basic_salary_change'] },
+      { value: 'annual_salary_change', label: 'Annual salary', types: ['annual_salary_change'] },
+      { value: 'take_home_change', label: 'Take home / net pay', types: ['take_home_change'] },
+      { value: 'salary_change', label: 'Other pay (gross, taxable)', types: ['salary_change'] },
+    ],
+  },
+  {
+    label: 'Employee',
+    options: [
+      { value: 'rank_change', label: 'Rank / grade', types: ['rank_change'] },
+      { value: 'branch_change', label: 'Branch', types: ['branch_change'] },
+      { value: 'potential_new_hire', label: 'New hires', types: ['potential_new_hire'] },
+      { value: 'potential_resignation', label: 'Resignations', types: ['potential_resignation'] },
+      { value: 'possible_name_match', label: 'Possible same employee (similar name)', types: ['possible_name_match'] },
+    ],
+  },
+  { label: 'Other', options: [{ value: 'field_mismatch', label: 'Other field mismatches', types: ['field_mismatch'] }] },
+];
+const ISSUE_TYPE_FILTER_TYPES = Object.fromEntries(
+  ISSUE_TYPE_FILTER_GROUPS.flatMap(group => group.options.map(option => [option.value, option.types])),
+);
+
+function issueMatchesTypeFilter(issue, filterValue) {
+  const types = ISSUE_TYPE_FILTER_TYPES[filterValue];
+  return types ? types.includes(issue.issue_type) : issue.issue_type === filterValue;
+}
+
 const DECISION_TEXT = {
   approved: 'text-emerald-700',
   rejected: 'text-rose-700',
@@ -2559,13 +2605,25 @@ export default function Comparison() {
     return (reconciliationRun?.issues || []).filter(issue => hasMeaningfulIssueDifference(issue, tolerance));
   }, [reconciliationRun, matchOptions.tolerance]);
 
+  // Counts per type option for the current status tab, so each option says what it will show.
+  const typeFilterCounts = useMemo(() => {
+    const scoped = reconFilter === 'all' ? issuesWithDifferences : issuesWithDifferences.filter(i => i.status === reconFilter);
+    const counts = { all: scoped.length };
+    for (const group of ISSUE_TYPE_FILTER_GROUPS) {
+      for (const option of group.options) {
+        counts[option.value] = scoped.filter(i => issueMatchesTypeFilter(i, option.value)).length;
+      }
+    }
+    return counts;
+  }, [issuesWithDifferences, reconFilter]);
+
   const filteredIssues = useMemo(() => {
     let list = issuesWithDifferences;
     if (mode === 'audit' && reconFilter !== 'all') {
       list = list.filter(i => i.status === reconFilter);
     }
     if (mode === 'audit' && reconTypeFilter !== 'all') {
-      list = list.filter(i => i.issue_type === reconTypeFilter);
+      list = list.filter(i => issueMatchesTypeFilter(i, reconTypeFilter));
     }
     const targetVal = parseNumericValue(reconDifferenceValue);
     if (reconDifferenceOperator !== 'any' && !isNaN(targetVal)) {
@@ -3267,23 +3325,21 @@ export default function Comparison() {
                     <select
                       value={reconTypeFilter}
                       onChange={e => { setReconTypeFilter(e.target.value); setReconPage(1); }}
-                      className="input text-xs w-48 py-1.5"
+                      className="input text-xs w-56 py-1.5"
                     >
-                      <option value="all">All issue types</option>
-                      <option value="basic_salary_change">Basic Salary Changes</option>
-                      <option value="annual_salary_change">Annual Salary Changes</option>
-                      <option value="take_home_change">Take Home Changes</option>
-                      <option value="salary_change">Other Salary Changes</option>
-                      <option value="allowance_change">Allowance Changes</option>
-                      <option value="statutory_deduction_change">Statutory Deduction Changes</option>
-                      <option value="non_statutory_deduction_change">Non-Statutory Deduction Changes</option>
-                      <option value="deduction_change">Deduction Changes</option>
-                      <option value="rank_change">Rank / Grade Changes</option>
-                      <option value="branch_change">Branch Changes</option>
-                      <option value="potential_new_hire">New Hires</option>
-                      <option value="potential_resignation">Resignations</option>
-                      <option value="possible_name_match">Possible Same Employee (similar name)</option>
-                      <option value="field_mismatch">Other Field Mismatches</option>
+                      <option value="all">All issue types ({formatNumber(typeFilterCounts.all || 0)})</option>
+                      {ISSUE_TYPE_FILTER_GROUPS.map(group => (
+                        <optgroup key={group.label} label={group.label}>
+                          {group.options.map(option => {
+                            const count = typeFilterCounts[option.value] || 0;
+                            return (
+                              <option key={option.value} value={option.value} disabled={count === 0 && reconTypeFilter !== option.value}>
+                                {option.label} ({formatNumber(count)})
+                              </option>
+                            );
+                          })}
+                        </optgroup>
+                      ))}
                     </select>
                   )}
 
