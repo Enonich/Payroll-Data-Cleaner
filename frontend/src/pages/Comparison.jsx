@@ -1107,6 +1107,12 @@ function EmployeeRowTable({ label, row }) {
   );
 }
 
+const DECISION_TEXT = {
+  approved: 'text-emerald-700',
+  rejected: 'text-rose-700',
+  ignored: 'text-slate-500',
+};
+
 const STATUS_BADGE = {
   open: 'bg-blue-50 text-blue-700',
   approved: 'bg-emerald-50 text-emerald-700',
@@ -1493,6 +1499,97 @@ function DetailedExportPreviewModal({ preview, onClose, onDownload }) {
   );
 }
 
+// ─── Review decision dialog ───────────────────────────────────────────────────
+const REVIEWER_STORAGE_KEY = 'payroll-reviewer-name';
+const ACTION_STATUS = { approve: 'approved', reject: 'rejected', ignore: 'ignored', reopen: 'open' };
+const DECISION_COPY = {
+  approve: { verb: 'Approve', noteLabel: 'Note (optional)', placeholder: 'e.g. Promotion letter on file', tone: 'bg-emerald-600 hover:bg-emerald-700' },
+  reject: { verb: 'Reject', noteLabel: 'Reason (required)', placeholder: 'e.g. Allowance should have stopped in April', tone: 'bg-rose-600 hover:bg-rose-700' },
+  ignore: { verb: 'Ignore', noteLabel: 'Reason (optional)', placeholder: 'e.g. Rounding difference', tone: 'bg-slate-700 hover:bg-slate-800' },
+  reopen: { verb: 'Reopen', noteLabel: 'Note (optional)', placeholder: 'e.g. Needs a second look', tone: 'bg-blue-600 hover:bg-blue-700' },
+};
+
+// Asks who is deciding and why. A rejection needs a reason because it marks a payroll error
+// someone has to fix; the name and reason are stored with the issue and in its audit trail.
+function DecisionDialog({ request, reviewer, onReviewerChange, onCancel, onConfirm, busy }) {
+  const [note, setNote] = useState('');
+  const copy = DECISION_COPY[request.action];
+  const needsReason = request.action === 'reject';
+  const canSubmit = !busy && (!needsReason || note.trim().length > 0);
+  const { issue, count, alreadyInStatus } = request;
+
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onCancel(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onMouseDown={onCancel}>
+      <form
+        className="card w-full max-w-md p-5 space-y-4 bg-white shadow-xl"
+        onMouseDown={e => e.stopPropagation()}
+        onSubmit={e => { e.preventDefault(); if (canSubmit) onConfirm(note.trim()); }}
+      >
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">
+            {copy.verb} {issue ? 'this issue' : `${formatNumber(count)} issue${count === 1 ? '' : 's'}`}
+          </h2>
+          {issue ? (
+            <p className="text-xs text-slate-500 mt-1">
+              <span className="font-mono">{issue.employee_id || '—'}</span>
+              {issue.employee_name ? ` · ${issue.employee_name}` : ''} · {issue.field || formatIssueName(issue.issue_type)}
+              {(issue.old_value != null || issue.new_value != null) && (
+                <> · <span className="font-mono">{issue.old_value ?? '—'}</span> → <span className="font-mono">{issue.new_value ?? '—'}</span></>
+              )}
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500 mt-1">
+              Every issue currently shown by your filters
+              {alreadyInStatus > 0 ? ` (${formatNumber(alreadyInStatus)} already ${ACTION_STATUS[request.action]} will stay as they are)` : ''}.
+              Each one is logged with your name{needsReason ? ' and this reason' : ''}.
+            </p>
+          )}
+        </div>
+
+        <label className="block space-y-1">
+          <span className="text-xs font-medium text-slate-700">Your name</span>
+          <input
+            type="text"
+            value={reviewer}
+            onChange={e => onReviewerChange(e.target.value)}
+            placeholder="Payroll Officer"
+            maxLength={80}
+            autoFocus={!reviewer}
+            className="input text-sm w-full"
+          />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="text-xs font-medium text-slate-700">{copy.noteLabel}</span>
+          <textarea
+            value={note}
+            onChange={e => setNote(e.target.value)}
+            placeholder={copy.placeholder}
+            rows={3}
+            maxLength={1000}
+            autoFocus={!!reviewer}
+            onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && canSubmit) onConfirm(note.trim()); }}
+            className="input text-sm w-full resize-none"
+          />
+        </label>
+
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={onCancel} className="btn btn-secondary text-xs">Cancel</button>
+          <button type="submit" disabled={!canSubmit} className={`btn text-xs text-white disabled:opacity-40 ${copy.tone}`}>
+            {busy ? 'Saving…' : copy.verb}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 // ─── Mode tab bar ─────────────────────────────────────────────────────────────
 function ModeTabBar({ mode, onChange }) {
   const tabs = [
@@ -1563,6 +1660,14 @@ export default function Comparison() {
   const [reconPageSize, setReconPageSize] = useState(50);
   const [loadingBulk, setLoadingBulk] = useState(false);
   const [runningNameAudit, setRunningNameAudit] = useState(false);
+  const [decisionRequest, setDecisionRequest] = useState(null); // { action, issueIds, issue?, count, alreadyInStatus }
+  const [reviewerName, setReviewerName] = useState(() => {
+    try { return window.localStorage.getItem(REVIEWER_STORAGE_KEY) || ''; } catch { return ''; }
+  });
+
+  useEffect(() => {
+    try { window.localStorage.setItem(REVIEWER_STORAGE_KEY, reviewerName); } catch { /* storage unavailable */ }
+  }, [reviewerName]);
 
   // Column definitions state
   const [mergedCatalog, setMergedCatalog] = useState(PAYROLL_FIELD_CATALOG);
@@ -1951,7 +2056,11 @@ export default function Comparison() {
       window.localStorage.setItem(AUDIT_RESULT_STORAGE_KEY, JSON.stringify(completedResult));
       setReconciliationExport(null);
       if (data.reconciliation_run?.id) {
-        await refreshReconciliationRun(data.reconciliation_run.id);
+        const run = await refreshReconciliationRun(data.reconciliation_run.id);
+        const carried = run?.summary?.carried_forward_decisions || 0;
+        if (carried > 0) {
+          toast.success(`Kept ${formatNumber(carried)} review decision${carried === 1 ? '' : 's'} from earlier runs on these files`, { duration: 6000 });
+        }
       } else {
         setReconciliationRun(null);
       }
@@ -2087,19 +2196,43 @@ export default function Comparison() {
     }
   }
 
-  async function handleReconciliationAction(issueId, action) {
+  // Approve and reopen apply at once (once we know who is reviewing); reject and ignore ask
+  // for a reason first.
+  function handleReconciliationAction(issueId, action) {
+    if (!reconciliationRun?.id) return;
+    const needsDialog = action === 'reject' || action === 'ignore' || !reviewerName.trim();
+    if (!needsDialog) {
+      applyIssueDecision(issueId, action, '');
+      return;
+    }
+    const issue = (reconciliationRun.issues || []).find(i => i.id === issueId);
+    setDecisionRequest({ action, issueIds: [issueId], issue, count: 1, alreadyInStatus: 0 });
+  }
+
+  async function applyIssueDecision(issueId, action, note) {
     const runId = reconciliationRun?.id;
-    if (!runId) return;
+    if (!runId) return false;
     setReconciliationActionId(issueId);
     try {
-      const run = await applyReconciliationAction(runId, issueId, action);
+      const run = await applyReconciliationAction(runId, issueId, action, note, reviewerName.trim());
       setReconciliationRun(run);
       setReconciliationExport(null);
+      return true;
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to update issue');
+      return false;
     } finally {
       setReconciliationActionId('');
     }
+  }
+
+  async function confirmDecision(note) {
+    const request = decisionRequest;
+    if (!request) return;
+    const ok = request.issue
+      ? await applyIssueDecision(request.issueIds[0], request.action, note)
+      : await applyBulkDecision(request, note);
+    if (ok) setDecisionRequest(null);
   }
 
   function toggleEmployeeSelection(employeeId) {
@@ -2512,23 +2645,32 @@ export default function Comparison() {
     });
   }
 
-  async function handleBulkAction(action) {
+  function handleBulkAction(action) {
+    if (!reconciliationRun?.id || filteredIssues.length === 0) return;
+    const target = ACTION_STATUS[action];
+    setDecisionRequest({
+      action,
+      issueIds: filteredIssues.map(i => i.id),
+      count: filteredIssues.length,
+      alreadyInStatus: filteredIssues.filter(i => i.status === target).length,
+    });
+  }
+
+  async function applyBulkDecision(request, note) {
     const runId = reconciliationRun?.id;
-    if (!runId || filteredIssues.length === 0) return;
-
-    const confirmMsg = `Are you sure you want to ${action} all ${filteredIssues.length} filtered issues?`;
-    if (!window.confirm(confirmMsg)) return;
-
+    if (!runId) return false;
     setLoadingBulk(true);
     try {
-      const issueIds = filteredIssues.map(i => i.id);
-      const run = await applyBulkReconciliationAction(runId, issueIds, action);
+      const run = await applyBulkReconciliationAction(runId, request.issueIds, request.action, note, reviewerName.trim());
       setReconciliationRun(run);
       setReconciliationExport(null);
       setReconPage(1);
-      toast.success(`Successfully applied ${action} action to ${issueIds.length} issue(s)`);
+      const changed = request.count - request.alreadyInStatus;
+      toast.success(`Marked ${formatNumber(changed)} issue${changed === 1 ? '' : 's'} as ${ACTION_STATUS[request.action]}`);
+      return true;
     } catch (error) {
-      toast.error(error?.response?.data?.detail || `Failed to apply action to issues`);
+      toast.error(error?.response?.data?.detail || 'Failed to apply action to issues');
+      return false;
     } finally {
       setLoadingBulk(false);
     }
@@ -3343,6 +3485,14 @@ export default function Comparison() {
                               {mode === 'audit' && issue.suggested_action && (
                                 <div className="text-[10px] text-slate-400 mt-0.5 leading-snug">{issue.suggested_action}</div>
                               )}
+                              {mode === 'audit' && issue.status !== 'open' && (issue.decided_by || issue.decision_note) && (
+                                <div className={`text-[10px] mt-1 leading-snug ${DECISION_TEXT[issue.status] || 'text-slate-600'}`}>
+                                  <span className="font-medium capitalize">{issue.status}</span>
+                                  {issue.decided_by && ` by ${issue.decided_by}`}
+                                  {issue.decided_at && reconciliationRun.created_at && issue.decided_at < reconciliationRun.created_at && ' (earlier run)'}
+                                  {issue.decision_note && <>: <span className="text-slate-600">{issue.decision_note}</span></>}
+                                </div>
+                              )}
                             </td>
                             <td>
                               <div className="flex items-center justify-end gap-1">
@@ -3449,6 +3599,16 @@ export default function Comparison() {
           onInvestigateAll={handleRunInvestigationAll}
           onExportDifferences={handleExportInvestigatedDifferences}
           exportingDifferences={exportingInvestigatedDifferences}
+        />
+      )}
+      {decisionRequest && (
+        <DecisionDialog
+          request={decisionRequest}
+          reviewer={reviewerName}
+          onReviewerChange={setReviewerName}
+          onCancel={() => setDecisionRequest(null)}
+          onConfirm={confirmDecision}
+          busy={loadingBulk || !!reconciliationActionId}
         />
       )}
       {detailedExportPreview && (

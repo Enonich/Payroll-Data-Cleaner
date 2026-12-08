@@ -18,6 +18,11 @@ from app.services.file_service import FileService
 
 VALID_ISSUE_STATUSES = {"open", "approved", "rejected", "ignored"}
 VALID_ACTIONS = {"approve", "reject", "ignore", "reopen"}
+ACTION_STATUS = {"approve": "approved", "reject": "rejected", "ignore": "ignored", "reopen": "open"}
+RECENT_AUDIT_LIMIT = 50
+DEFAULT_ACTOR = "Payroll Officer"
+MAX_ACTOR_LENGTH = 80
+MAX_NOTE_LENGTH = 1000
 
 
 class ReconciliationService:
@@ -128,9 +133,58 @@ class ReconciliationService:
             "suggested_action": row["suggested_action"],
             "explanation": row["explanation"],
             "source": DBService.loads_json(row.get("source_json", "{}"), {}),
+            "decision_note": row.get("decision_note"),
+            "decided_by": row.get("decided_by"),
+            "decided_at": row.get("decided_at"),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
+
+    @staticmethod
+    def _issue_fingerprint(issue: Dict[str, Any]) -> tuple:
+        """Identity of a finding across runs: same kind of issue, same employee, same field,
+        same values. A decision only carries over when all of these are unchanged, so a value
+        that changed since the decision is reviewed again."""
+        def norm(value: Any) -> str:
+            return re.sub(r"\s+", " ", str(value if value is not None else "")).strip().lower()
+
+        return (
+            norm(issue.get("issue_type")),
+            norm(issue.get("employee_id")),
+            norm(issue.get("field")),
+            norm(issue.get("old_value")),
+            norm(issue.get("new_value")),
+        )
+
+    @classmethod
+    def _earlier_decisions(
+        cls,
+        file1_id: str,
+        file2_id: str,
+        file1_label: str,
+        file2_label: str,
+    ) -> Dict[tuple, Dict[str, Any]]:
+        """Latest decision per finding from earlier runs on the same pair of files.
+
+        The same pair means the same uploaded files, or files with the same labels (a
+        re-upload of the same export). The newest state wins, so an issue reopened in a
+        later run is not brought back as approved from an older one."""
+        rows = DBService.fetch_all(
+            """
+            SELECT i.issue_type, i.employee_id, i.field, i.old_value, i.new_value, i.status,
+                   i.decision_note, i.decided_by, i.decided_at, i.updated_at, r.created_at AS run_created_at
+            FROM reconciliation_issues i
+            JOIN reconciliation_runs r ON r.id = i.run_id
+            WHERE (r.source_file1_id = ? AND r.source_file2_id = ?)
+               OR (r.file1_label = ? AND r.file2_label = ?)
+            ORDER BY COALESCE(i.decided_at, i.updated_at), i.updated_at
+            """,
+            (file1_id, file2_id, file1_label, file2_label),
+        )
+        latest: Dict[tuple, Dict[str, Any]] = {}
+        for row in rows:
+            latest[cls._issue_fingerprint(row)] = row
+        return {key: row for key, row in latest.items() if row["status"] in VALID_ISSUE_STATUSES - {"open"}}
 
     @classmethod
     def _classify_field_issue(cls, row: Dict[str, Any], employee_fields: Dict[str, set], file1_label: str = "File 1", file2_label: str = "File 2") -> Dict[str, Any]:
@@ -342,6 +396,15 @@ class ReconciliationService:
     ) -> Dict[str, Any]:
         run_id = str(uuid.uuid4())
         now = cls._now()
+        issue_rows = cls._issue_rows_from_result(result, file1_label, file2_label, include_presence_issues=include_presence_issues)
+        # Read earlier decisions before this run exists, so it can't match itself.
+        earlier = cls._earlier_decisions(file1_id, file2_id, file1_label, file2_label)
+        carried = 0
+        for issue in issue_rows:
+            decision = earlier.get(cls._issue_fingerprint(issue))
+            issue["_decision"] = decision
+            carried += 1 if decision else 0
+
         summary = {
             "total_file1": result["total_file1"],
             "total_file2": result["total_file2"],
@@ -350,6 +413,7 @@ class ReconciliationService:
             "only_in_file2": result["only_in_file2"],
             "employees_with_differences": result["employees_with_differences"],
             "field_differences": result["field_differences"],
+            "carried_forward_decisions": carried,
         }
 
         DBService.execute(
@@ -363,40 +427,74 @@ class ReconciliationService:
             (run_id, file1_id, file2_id, file1_label, file2_label, DBService.dumps_json(summary), now, now),
         )
 
-        issue_rows = cls._issue_rows_from_result(result, file1_label, file2_label, include_presence_issues=include_presence_issues)
+        insert_rows = []
+        carried_audit_rows = []
         for issue in issue_rows:
             issue_id = str(uuid.uuid4())
-            DBService.execute(
-                """
-                INSERT INTO reconciliation_issues (
-                    id, run_id, issue_type, status, employee_id, employee_name, field,
-                    old_value, new_value, difference, confidence, suggested_action,
-                    explanation, source_json, created_at, updated_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    issue_id,
-                    run_id,
-                    issue["issue_type"],
-                    "open",
-                    issue["employee_id"],
-                    issue["employee_name"],
-                    issue["field"],
-                    issue["old_value"],
-                    issue["new_value"],
-                    issue["difference"],
-                    issue["confidence"],
-                    issue["suggested_action"],
-                    issue["explanation"],
-                    DBService.dumps_json(issue["source"]),
-                    now,
-                    now,
-                ),
-            )
+            decision = issue.pop("_decision", None)
+            status = decision["status"] if decision else "open"
+            insert_rows.append((
+                issue_id,
+                run_id,
+                issue["issue_type"],
+                status,
+                issue["employee_id"],
+                issue["employee_name"],
+                issue["field"],
+                issue["old_value"],
+                issue["new_value"],
+                issue["difference"],
+                issue["confidence"],
+                issue["suggested_action"],
+                issue["explanation"],
+                DBService.dumps_json(issue["source"]),
+                decision.get("decision_note") if decision else None,
+                decision.get("decided_by") if decision else None,
+                decision.get("decided_at") if decision else None,
+                now,
+                now,
+            ))
+            if decision:
+                decided = f" by {decision['decided_by']}" if decision.get("decided_by") else ""
+                when = str(decision.get("decided_at") or decision.get("run_created_at") or "")[:10]
+                note = f"Kept the {status} decision made{decided}" + (f" on {when}" if when else "") + " in an earlier run"
+                if decision.get("decision_note"):
+                    note += f": {decision['decision_note']}"
+                carried_audit_rows.append((
+                    str(uuid.uuid4()), run_id, issue_id, "carried_forward", "system", note, "open", status, now,
+                ))
 
-        cls._record_audit(run_id, None, "created", "system", f"Created {len(issue_rows)} reconciliation issues", None, None)
+        DBService.execute_many(
+            """
+            INSERT INTO reconciliation_issues (
+                id, run_id, issue_type, status, employee_id, employee_name, field,
+                old_value, new_value, difference, confidence, suggested_action,
+                explanation, source_json, decision_note, decided_by, decided_at,
+                created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            insert_rows,
+        )
+
+        created_note = f"Created {len(issue_rows)} reconciliation issues"
+        if carried:
+            created_note += f"; kept {carried} decision(s) from earlier runs on these files"
+        cls._record_audit(run_id, None, "created", "system", created_note, None, None)
+        cls._insert_audit_rows(carried_audit_rows)
         return cls.get_run(run_id)
+
+    @classmethod
+    def _insert_audit_rows(cls, rows: List[tuple]) -> None:
+        DBService.execute_many(
+            """
+            INSERT INTO reconciliation_audit (
+                id, run_id, issue_id, action, actor, note, before_status, after_status, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
 
     @classmethod
     def _record_audit(
@@ -441,10 +539,12 @@ class ReconciliationService:
             """,
             (run_id,),
         )
-        audit_rows = DBService.fetch_all(
-            "SELECT * FROM reconciliation_audit WHERE run_id = ? ORDER BY created_at DESC LIMIT 50",
-            (run_id,),
-        )
+        # Only the latest entries ride along with the run (it is fetched after every click);
+        # reports and exports read the complete trail through get_audit_trail().
+        audit_rows = cls.get_audit_trail(run_id, limit=RECENT_AUDIT_LIMIT)
+        audit_count = DBService.fetch_one(
+            "SELECT COUNT(*) AS n FROM reconciliation_audit WHERE run_id = ?", (run_id,)
+        )["n"]
         run = cls._parse_run(run_row)
         issues = [cls._parse_issue(row) for row in issue_rows]
         status_counts: Dict[str, int] = {}
@@ -457,7 +557,18 @@ class ReconciliationService:
         run["status_counts"] = status_counts
         run["type_counts"] = type_counts
         run["audit"] = audit_rows
+        run["audit_count"] = audit_count
         return run
+
+    @classmethod
+    def get_audit_trail(cls, run_id: str, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Every recorded action on a run, newest first. Pass limit for just the latest."""
+        query = "SELECT * FROM reconciliation_audit WHERE run_id = ? ORDER BY created_at DESC, rowid DESC"
+        params: tuple = (run_id,)
+        if limit is not None:
+            query += " LIMIT ?"
+            params = (run_id, int(limit))
+        return DBService.fetch_all(query, params)
 
     @classmethod
     def get_employee_bundle(cls, run_id: str, employee_id: str) -> Dict[str, Any]:
@@ -534,46 +645,95 @@ class ReconciliationService:
             "issues": issues,
         }
 
+    @staticmethod
+    def _clean_decision_input(action: str, actor: Optional[str], note: Optional[str]) -> tuple:
+        """Validate an action and tidy who made it and why.
+
+        A rejection must say why: a rejected difference is a payroll error someone has to
+        correct, and the reason is what they need to correct it."""
+        if action not in VALID_ACTIONS:
+            raise ValueError(f"Invalid action '{action}'")
+        clean_actor = re.sub(r"\s+", " ", str(actor or "")).strip()[:MAX_ACTOR_LENGTH] or DEFAULT_ACTOR
+        clean_note = str(note or "").strip()[:MAX_NOTE_LENGTH] or None
+        if action == "reject" and not clean_note:
+            raise ValueError("A reason is required to reject an issue")
+        return clean_actor, clean_note
+
+    @classmethod
+    def _apply_action(
+        cls,
+        run_id: str,
+        issue_ids: List[str],
+        action: str,
+        actor: Optional[str],
+        note: Optional[str],
+    ) -> int:
+        """Set the status of issues in a run, store the decision on each and log it.
+
+        Issues already in the target status are left alone, so repeating an action does
+        not add noise to the audit trail. Returns how many issues changed."""
+        clean_actor, clean_note = cls._clean_decision_input(action, actor, note)
+        after_status = ACTION_STATUS[action]
+        if not issue_ids:
+            return 0
+
+        rows: List[Dict[str, Any]] = []
+        unique_ids = list(dict.fromkeys(issue_ids))
+        for start in range(0, len(unique_ids), 900):  # stay under SQLite's parameter limit
+            chunk = unique_ids[start:start + 900]
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(DBService.fetch_all(
+                f"SELECT id, status FROM reconciliation_issues WHERE id IN ({placeholders}) AND run_id = ?",
+                (*chunk, run_id),
+            ))
+
+        now = cls._now()
+        reopening = after_status == "open"
+        changed = [row for row in rows if row["status"] != after_status]
+        DBService.execute_many(
+            """
+            UPDATE reconciliation_issues
+            SET status = ?, decision_note = ?, decided_by = ?, decided_at = ?, updated_at = ?
+            WHERE id = ? AND run_id = ?
+            """,
+            [
+                (
+                    after_status,
+                    None if reopening else clean_note,
+                    None if reopening else clean_actor,
+                    None if reopening else now,
+                    now,
+                    row["id"],
+                    run_id,
+                )
+                for row in changed
+            ],
+        )
+        cls._insert_audit_rows([
+            (str(uuid.uuid4()), run_id, row["id"], action, clean_actor, clean_note, row["status"], after_status, now)
+            for row in changed
+        ])
+        if changed:
+            DBService.execute("UPDATE reconciliation_runs SET updated_at = ? WHERE id = ?", (now, run_id))
+        return len(changed)
+
     @classmethod
     def apply_issue_action(
         cls,
         run_id: str,
         issue_id: str,
         action: str,
-        actor: str = "Payroll Officer",
+        actor: str = DEFAULT_ACTOR,
         note: Optional[str] = None,
     ) -> Dict[str, Any]:
-        if action not in VALID_ACTIONS:
-            raise ValueError(f"Invalid action '{action}'")
-
+        cls._clean_decision_input(action, actor, note)
         row = DBService.fetch_one(
-            "SELECT * FROM reconciliation_issues WHERE id = ? AND run_id = ?",
+            "SELECT id FROM reconciliation_issues WHERE id = ? AND run_id = ?",
             (issue_id, run_id),
         )
         if not row:
             raise ValueError("Reconciliation issue not found")
-
-        before_status = row["status"]
-        after_status = {
-            "approve": "approved",
-            "reject": "rejected",
-            "ignore": "ignored",
-            "reopen": "open",
-        }[action]
-
-        DBService.execute(
-            """
-            UPDATE reconciliation_issues
-            SET status = ?, updated_at = ?
-            WHERE id = ? AND run_id = ?
-            """,
-            (after_status, cls._now(), issue_id, run_id),
-        )
-        DBService.execute(
-            "UPDATE reconciliation_runs SET updated_at = ? WHERE id = ?",
-            (cls._now(), run_id),
-        )
-        cls._record_audit(run_id, issue_id, action, actor, note, before_status, after_status)
+        cls._apply_action(run_id, [issue_id], action, actor, note)
         return cls.get_run(run_id)
 
     @classmethod
@@ -582,47 +742,10 @@ class ReconciliationService:
         run_id: str,
         issue_ids: List[str],
         action: str,
-        actor: str = "Payroll Officer",
+        actor: str = DEFAULT_ACTOR,
         note: Optional[str] = None,
     ) -> Dict[str, Any]:
-        if action not in VALID_ACTIONS:
-            raise ValueError(f"Invalid action '{action}'")
-
-        if not issue_ids:
-            return cls.get_run(run_id)
-
-        after_status = {
-            "approve": "approved",
-            "reject": "rejected",
-            "ignore": "ignored",
-            "reopen": "open",
-        }[action]
-
-        placeholders = ",".join("?" for _ in issue_ids)
-        rows = DBService.fetch_all(
-            f"SELECT id, status FROM reconciliation_issues WHERE id IN ({placeholders}) AND run_id = ?",
-            (*issue_ids, run_id),
-        )
-
-        now = cls._now()
-        for row in rows:
-            before_status = row["status"]
-            issue_id = row["id"]
-            
-            DBService.execute(
-                """
-                UPDATE reconciliation_issues
-                SET status = ?, updated_at = ?
-                WHERE id = ? AND run_id = ?
-                """,
-                (after_status, now, issue_id, run_id),
-            )
-            cls._record_audit(run_id, issue_id, action, actor, note, before_status, after_status)
-
-        DBService.execute(
-            "UPDATE reconciliation_runs SET updated_at = ? WHERE id = ?",
-            (now, run_id),
-        )
+        cls._apply_action(run_id, issue_ids, action, actor, note)
         return cls.get_run(run_id)
 
     @classmethod
@@ -651,6 +774,8 @@ class ReconciliationService:
                     "New Value": issue["new_value"],
                     "Issue Type": issue["issue_type"],
                     "Explanation": issue["explanation"],
+                    "Approved By": issue.get("decided_by"),
+                    "Approval Note": issue.get("decision_note"),
                 })
 
         files: Dict[str, Dict[str, Any]] = {}
@@ -987,6 +1112,7 @@ class ReconciliationService:
             "totals": totals,
             "high_impact_issues": high_impact,
             "audit": run.get("audit", []),
+            "audit_count": run.get("audit_count", len(run.get("audit", []))),
         }
 
     @classmethod
@@ -1009,12 +1135,16 @@ class ReconciliationService:
                 "Confidence": issue.get("confidence"),
                 "Suggested Action": issue.get("suggested_action"),
                 "Explanation": issue.get("explanation"),
+                "Decision Note": issue.get("decision_note"),
+                "Decided By": issue.get("decided_by"),
+                "Decided At": issue.get("decided_at"),
                 "Created At": issue.get("created_at"),
                 "Updated At": issue.get("updated_at"),
             })
 
         audit_rows = []
-        for row in run.get("audit", []):
+        # The run only carries the latest entries; the report needs every one.
+        for row in cls.get_audit_trail(run_id):
             audit_rows.append({
                 "Audit ID": row.get("id"),
                 "Issue ID": row.get("issue_id"),

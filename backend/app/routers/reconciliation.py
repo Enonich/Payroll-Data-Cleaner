@@ -15,14 +15,14 @@ router = APIRouter()
 
 class IssueActionRequest(BaseModel):
     action: str
-    actor: str = "Payroll Officer"
+    actor: Optional[str] = None
     note: Optional[str] = None
 
 
 class BulkIssueActionRequest(BaseModel):
     issue_ids: List[str]
     action: str
-    actor: str = "Payroll Officer"
+    actor: Optional[str] = None
     note: Optional[str] = None
 
 
@@ -48,6 +48,17 @@ async def get_reconciliation_run(run_id: str):
         return ReconciliationService.get_run(run_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.get("/{run_id}/audit")
+async def get_reconciliation_audit_trail(run_id: str):
+    """The complete action history of a run, newest first."""
+    try:
+        ReconciliationService.get_run(run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    entries = ReconciliationService.get_audit_trail(run_id)
+    return {"run_id": run_id, "entries": entries, "count": len(entries)}
 
 
 @router.post("/{run_id}/issues/bulk/action")

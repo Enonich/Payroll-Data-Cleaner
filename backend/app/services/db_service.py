@@ -119,6 +119,14 @@ class DBService:
                     )
                     """
                 )
+                # Review decisions live on the issue so they can be carried into later runs
+                # and shown next to it. Added with ALTER so existing databases keep working.
+                issue_columns = {row[1] for row in cur.execute("PRAGMA table_info(reconciliation_issues)")}
+                for column in ("decision_note", "decided_by", "decided_at"):
+                    if column not in issue_columns:
+                        cur.execute(f"ALTER TABLE reconciliation_issues ADD COLUMN {column} TEXT")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_recon_issues_run ON reconciliation_issues(run_id)")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_recon_audit_run ON reconciliation_audit(run_id, created_at)")
                 conn.commit()
                 cls._initialized = True
             finally:
@@ -154,6 +162,19 @@ class DBService:
         try:
             cur = conn.cursor()
             cur.execute(query, params)
+            conn.commit()
+        finally:
+            conn.close()
+
+    @classmethod
+    def execute_many(cls, query: str, rows: List[tuple]) -> None:
+        """Run one statement for many parameter rows in a single transaction."""
+        if not rows:
+            return
+        cls.initialize()
+        conn = cls._connect()
+        try:
+            conn.executemany(query, rows)
             conn.commit()
         finally:
             conn.close()

@@ -224,19 +224,21 @@ export const getReconciliationRun = async (runId) => {
   return response.data;
 };
 
-export const applyReconciliationAction = async (runId, issueId, action, note = '') => {
+export const applyReconciliationAction = async (runId, issueId, action, note = '', actor = '') => {
   const response = await api.post(`/reconciliation/${runId}/issues/${issueId}/action`, {
     action,
     note,
+    actor,
   });
   return response.data;
 };
 
-export const applyBulkReconciliationAction = async (runId, issueIds, action, note = '') => {
+export const applyBulkReconciliationAction = async (runId, issueIds, action, note = '', actor = '') => {
   const response = await api.post(`/reconciliation/${runId}/issues/bulk/action`, {
     issue_ids: issueIds,
     action,
     note,
+    actor,
   });
   return response.data;
 };
